@@ -1,0 +1,5 @@
+{
+  "name": "Copy of Smart Invoice Extractor",
+  "description": "An intelligent application to upload invoices in various formats (PDF, JPG, Word, Excel), extract key information using AI, and organize it into a structured table. Features include multi-file processing, translation of item details to Spanish, and exporting data to Excel.",
+  "requestFramePermissions": []
+}
