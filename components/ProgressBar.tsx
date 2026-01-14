@@ -6,6 +6,7 @@ interface ProgressBarProps {
     total: number;
     currentFileName?: string;
     status?: 'processing' | 'validating' | 'compressing' | 'cached' | 'error' | 'complete';
+    elapsedTime?: number;
 }
 
 const statusLabels: Record<string, string> = {
@@ -26,11 +27,20 @@ const statusColors: Record<string, string> = {
     complete: 'from-green-500 to-emerald-600',
 };
 
+// Format elapsed time in MM:SS format
+const formatTime = (ms: number): string => {
+    const totalSeconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+};
+
 export const ProgressBar: React.FC<ProgressBarProps> = ({
     current,
     total,
     currentFileName,
     status = 'processing',
+    elapsedTime = 0,
 }) => {
     // Cap percentage at 100% to prevent overflow
     const rawPercentage = total > 0 ? Math.round((current / total) * 100) : 0;
@@ -57,9 +67,20 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
                         {statusLabels[status]}
                     </span>
                 </div>
-                <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                    {current} / {total} archivos
-                </span>
+                <div className="flex items-center gap-4">
+                    {/* Timer Display */}
+                    {elapsedTime > 0 && (
+                        <div className="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-300">
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            <span className="font-mono font-semibold">{formatTime(elapsedTime)}</span>
+                        </div>
+                    )}
+                    <span className="text-sm font-semibold text-gray-900 dark:text-white">
+                        {current} / {total} archivos
+                    </span>
+                </div>
             </div>
 
             {/* Progress Bar */}

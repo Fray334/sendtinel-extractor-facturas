@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Header } from './components/Header';
 import { FileUpload } from './components/FileUpload';
 import { InvoiceTable } from './components/InvoiceTable';
@@ -38,9 +38,58 @@ const App: React.FC = () => {
   const [currentFile, setCurrentFile] = useState<string>('');
   const [circuitBreakerActive, setCircuitBreakerActive] = useState(false);
 
+  // Timer state
+  const [elapsedTime, setElapsedTime] = useState<number>(0);
+  const [startTime, setStartTime] = useState<number | null>(null);
+  const timerIntervalRef = useRef<number | null>(null);
+
+  // Cancellation state
+  const [isCancelled, setIsCancelled] = useState(false);
+  const cancellationRef = useRef(false);
+  const cancelResolverRef = useRef<(() => void) | null>(null);
+
   // Cleanup cache on mount
   useEffect(() => {
     cleanupCache();
+  }, []);
+
+  // Timer effect - updates elapsed time every second during processing
+  useEffect(() => {
+    if (isLoading && startTime) {
+      timerIntervalRef.current = window.setInterval(() => {
+        setElapsedTime(Date.now() - startTime);
+      }, 1000);
+    }
+    return () => {
+      if (timerIntervalRef.current) {
+        clearInterval(timerIntervalRef.current);
+        timerIntervalRef.current = null;
+      }
+    };
+  }, [isLoading, startTime]);
+
+  // Cancel handler
+  const handleCancel = useCallback(() => {
+    cancellationRef.current = true;
+    setIsCancelled(true);
+    // Resolve cancel promise to break out of wait loops immediately
+    if (cancelResolverRef.current) {
+      cancelResolverRef.current();
+    }
+  }, []);
+
+  // Reset handler - clears all state and allows starting fresh
+  const handleReset = useCallback(() => {
+    setFiles([]);
+    setInvoiceData([]);
+    setStats(null);
+    setError(null);
+    setElapsedTime(0);
+    setStartTime(null);
+    setIsCancelled(false);
+    setIsLoading(false);
+    setCurrentFile('');
+    cancellationRef.current = false;
   }, []);
 
   const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,6 +125,18 @@ const App: React.FC = () => {
       setError("Please select files to process.");
       return;
     }
+
+    // Reset cancellation state
+    cancellationRef.current = false;
+    setIsCancelled(false);
+
+    // Start timer
+    const processingStartTime = Date.now();
+    setStartTime(processingStartTime);
+    setElapsedTime(0);
+
+    // reset cancel resolver
+    cancelResolverRef.current = null;
 
     setIsLoading(true);
     setError(null);
@@ -189,13 +250,25 @@ const App: React.FC = () => {
         }
 
         // Adaptive delay
-        await delay(currentDelay);
+        if (!cancellationRef.current) {
+          await delay(currentDelay);
+        }
       };
 
+      // Create a promise that resolves when cancellation occurs
+      const cancelPromise = new Promise<void>((resolve) => {
+        cancelResolverRef.current = resolve;
+      });
+
       // Process with limited concurrency
-      while (queue.length > 0 || activePromises.length > 0) {
+      while ((queue.length > 0 || activePromises.length > 0) && !cancellationRef.current) {
+        // Check for cancellation
+        if (cancellationRef.current) {
+          break;
+        }
+
         // Start new tasks up to MAX_CONCURRENT
-        while (queue.length > 0 && activePromises.length < MAX_CONCURRENT) {
+        while (queue.length > 0 && activePromises.length < MAX_CONCURRENT && !cancellationRef.current) {
           const item = queue.shift()!;
           const promise = processFile(item).then(() => {
             const index = activePromises.indexOf(promise);
@@ -206,8 +279,16 @@ const App: React.FC = () => {
 
         // Wait for at least one to complete
         if (activePromises.length > 0) {
-          await Promise.race(activePromises);
+          await Promise.race([...activePromises, cancelPromise]);
         }
+      }
+
+      // Check for cancellation one last time
+      if (cancellationRef.current) {
+        // Optionally wait for pending requests or just exit
+        // We'll let them finish in background but UI shows cancelled
+      } else if (activePromises.length > 0) {
+        await Promise.all(activePromises);
       }
 
       setStats(processingStats);
@@ -217,8 +298,12 @@ const App: React.FC = () => {
     } finally {
       setIsLoading(false);
       setCurrentFile('');
+      // Set final elapsed time
+      if (startTime) {
+        setElapsedTime(Date.now() - startTime);
+      }
     }
-  }, [files]);
+  }, [files, startTime]);
 
   const extractDeliveryNoteFromFilename = (filename: string): string => {
     const nameWithoutExt = filename.substring(0, filename.lastIndexOf('.')) || filename;
@@ -335,7 +420,7 @@ const App: React.FC = () => {
       <main className="container mx-auto p-4 md:p-8">
         {/* Main Upload Card */}
         <div className="max-w-4xl mx-auto bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl shadow-xl border border-gray-100 dark:border-gray-700 p-6 md:p-8">
-          <FileUpload onFilesSelected={setFiles} onProcess={handleProcessInvoices} isLoading={isLoading} />
+          <FileUpload files={files} onFilesSelected={setFiles} onProcess={handleProcessInvoices} isLoading={isLoading} />
 
           {/* Cache Stats - Subtle footer */}
           <div className="mt-6 pt-4 border-t border-gray-100 dark:border-gray-700 text-xs text-gray-400 dark:text-gray-500 flex items-center justify-between">
@@ -361,23 +446,36 @@ const App: React.FC = () => {
         {isLoading && (
           <div className="max-w-4xl mx-auto mt-6">
             <div className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl shadow-xl border border-gray-100 dark:border-gray-700 p-6">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="relative">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
-                    <svg className="w-5 h-5 text-white animate-pulse" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M11.3 1.046A1 1 0 0112 2v5h4a1 1 0 01.82 1.573l-7 10A1 1 0 018 18v-5H4a1 1 0 01-.82-1.573l7-10a1 1 0 011.12-.38z" clipRule="evenodd" />
-                    </svg>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-3">
+                  <div className="relative">
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
+                      <svg className="w-5 h-5 text-white animate-pulse" fill="currentColor" viewBox="0 0 20 20">
+                        <path fillRule="evenodd" d="M11.3 1.046A1 1 0 0112 2v5h4a1 1 0 01.82 1.573l-7 10A1 1 0 018 18v-5H4a1 1 0 01-.82-1.573l7-10a1 1 0 011.12-.38z" clipRule="evenodd" />
+                      </svg>
+                    </div>
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-gray-900 dark:text-white">Procesando Facturas</h3>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">
+                      {circuitBreakerActive
+                        ? 'Límite de velocidad detectado. Enfriando por 30 segundos...'
+                        : 'La IA está analizando tus documentos'
+                      }
+                    </p>
                   </div>
                 </div>
-                <div>
-                  <h3 className="font-semibold text-gray-900 dark:text-white">Procesando Facturas</h3>
-                  <p className="text-sm text-gray-500 dark:text-gray-400">
-                    {circuitBreakerActive
-                      ? 'Límite de velocidad detectado. Enfriando por 30 segundos...'
-                      : 'La IA está analizando tus documentos'
-                    }
-                  </p>
-                </div>
+
+                {/* Cancel Button */}
+                <button
+                  onClick={handleCancel}
+                  className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white font-semibold rounded-lg shadow-md transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 flex items-center gap-2"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                  Cancelar
+                </button>
               </div>
 
               <ProgressBar
@@ -385,6 +483,7 @@ const App: React.FC = () => {
                 total={stats?.total || files.length}
                 currentFileName={currentFile}
                 status={circuitBreakerActive ? 'error' : 'processing'}
+                elapsedTime={elapsedTime}
               />
             </div>
           </div>
@@ -393,11 +492,64 @@ const App: React.FC = () => {
         {/* Completion Stats */}
         {!isLoading && stats && (
           <div className="max-w-4xl mx-auto mt-6">
-            <StatusCard
-              type="success"
-              title="Procesamiento Completado"
-              message={`${stats.processed} procesados • ${stats.cached} desde caché • ${stats.errors} errores • ${stats.duplicatesSkipped} duplicados omitidos${stats.compressionSavings > 0 ? ` • ${formatBytes(stats.compressionSavings)} ahorrados` : ''}`}
-            />
+            <div className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl shadow-xl border border-gray-100 dark:border-gray-700 p-6">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  {isCancelled ? (
+                    <>
+                      <div className="w-10 h-10 rounded-full bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center">
+                        <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                        </svg>
+                      </div>
+                      <div>
+                        <h3 className="font-semibold text-gray-900 dark:text-white">Procesamiento Cancelado</h3>
+                        <p className="text-sm text-gray-500 dark:text-gray-400">
+                          {stats.processed} procesados • {stats.cached} desde caché • {stats.errors} errores
+                        </p>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="w-10 h-10 rounded-full bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center">
+                        <svg className="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 20 20">
+                          <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                        </svg>
+                      </div>
+                      <div>
+                        <h3 className="font-semibold text-gray-900 dark:text-white">Procesamiento Completado</h3>
+                        <p className="text-sm text-gray-500 dark:text-gray-400">
+                          {stats.processed} procesados • {stats.cached} desde caché • {stats.errors} errores • {stats.duplicatesSkipped} duplicados omitidos{stats.compressionSavings > 0 ? ` • ${formatBytes(stats.compressionSavings)} ahorrados` : ''}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Reset Button */}
+                <button
+                  onClick={handleReset}
+                  className="px-4 py-2 bg-gray-500 hover:bg-gray-600 text-white font-semibold rounded-lg shadow-md transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 flex items-center gap-2"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                  Reiniciar
+                </button>
+              </div>
+
+              {/* Elapsed Time Display */}
+              {elapsedTime > 0 && (
+                <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+                  <p className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    Tiempo total: {Math.floor(elapsedTime / 1000 / 60).toString().padStart(2, '0')}:{(Math.floor(elapsedTime / 1000) % 60).toString().padStart(2, '0')}
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

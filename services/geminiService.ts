@@ -32,6 +32,36 @@ const extractTextFromDocx = async (file: File): Promise<string> => {
   throw new Error("Mammoth library not loaded for DOCX processing.");
 }
 
+/**
+ * Convert an image blob to PNG format using Canvas API
+ * Required because Gemini API only supports: PNG, JPEG, WebP, HEIC, HEIF
+ */
+const convertToPng = async (base64Data: string, originalMimeType: string): Promise<{ data: string, mimeType: string }> => {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Failed to get canvas context'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0);
+      // Convert to PNG data URL
+      const pngDataUrl = canvas.toDataURL('image/png');
+      const pngBase64 = pngDataUrl.split(',')[1];
+      resolve({ data: pngBase64, mimeType: 'image/png' });
+    };
+    img.onerror = () => reject(new Error(`Failed to load image for conversion from ${originalMimeType}`));
+    img.src = `data:${originalMimeType};base64,${base64Data}`;
+  });
+};
+
+// Gemini API supported image formats
+const GEMINI_SUPPORTED_FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/heic', 'image/heif'];
+
 const extractImagesFromDocx = async (file: File): Promise<{ inlineData: { data: string, mimeType: string } }[]> => {
   try {
     const arrayBuffer = await file.arrayBuffer();
@@ -51,11 +81,28 @@ const extractImagesFromDocx = async (file: File): Promise<{ inlineData: { data: 
         else if (ext === 'gif') mimeType = 'image/gif';
         else if (ext === 'webp') mimeType = 'image/webp';
         else if (ext === 'bmp') mimeType = 'image/bmp';
+        else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
+
+        // Check if format is supported by Gemini, convert if not
+        let finalData = fileData;
+        let finalMimeType = mimeType;
+
+        if (!GEMINI_SUPPORTED_FORMATS.includes(mimeType)) {
+          console.log(`[GeminiService] Converting ${ext} to PNG for Gemini compatibility`);
+          try {
+            const converted = await convertToPng(fileData, mimeType);
+            finalData = converted.data;
+            finalMimeType = converted.mimeType;
+          } catch (conversionError) {
+            console.warn(`[GeminiService] Failed to convert ${imagePath}, skipping:`, conversionError);
+            continue; // Skip this image if conversion fails
+          }
+        }
 
         images.push({
           inlineData: {
-            data: fileData,
-            mimeType: mimeType
+            data: finalData,
+            mimeType: finalMimeType
           }
         });
       }

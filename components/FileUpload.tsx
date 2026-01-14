@@ -2,6 +2,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 
 interface FileUploadProps {
+  files: File[];
   onFilesSelected: (files: File[]) => void;
   onProcess: () => void;
   isLoading: boolean;
@@ -26,16 +27,14 @@ const FileIcon: React.FC<{ type: string }> = ({ type }) => {
   );
 };
 
-export const FileUpload: React.FC<FileUploadProps> = ({ onFilesSelected, onProcess, isLoading }) => {
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+export const FileUpload: React.FC<FileUploadProps> = ({ files, onFilesSelected, onProcess, isLoading }) => {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.files) {
       const newFiles = Array.from(event.target.files);
-      const combinedFiles = [...selectedFiles, ...newFiles];
-      setSelectedFiles(combinedFiles);
+      const combinedFiles = [...files, ...newFiles];
       onFilesSelected(combinedFiles);
     }
   };
@@ -65,22 +64,19 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesSelected, onProce
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const newFiles = Array.from(e.dataTransfer.files);
-      const combinedFiles = [...selectedFiles, ...newFiles];
-      setSelectedFiles(combinedFiles);
+      const combinedFiles = [...files, ...newFiles];
       onFilesSelected(combinedFiles);
       e.dataTransfer.clearData();
     }
-  }, [selectedFiles, onFilesSelected]);
+  }, [files, onFilesSelected]);
 
   const removeFile = (index: number) => {
-    const newFiles = [...selectedFiles];
+    const newFiles = [...files];
     newFiles.splice(index, 1);
-    setSelectedFiles(newFiles);
     onFilesSelected(newFiles);
   };
 
   const clearAllFiles = () => {
-    setSelectedFiles([]);
     onFilesSelected([]);
   };
 
@@ -149,14 +145,14 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesSelected, onProce
       </div>
 
       {/* Selected Files List */}
-      {selectedFiles.length > 0 && (
+      {files.length > 0 && (
         <div className="w-full space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-200 flex items-center gap-2">
               <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4z" clipRule="evenodd" />
               </svg>
-              {selectedFiles.length} archivo{selectedFiles.length !== 1 ? 's' : ''} seleccionado{selectedFiles.length !== 1 ? 's' : ''}
+              {files.length} archivo{files.length !== 1 ? 's' : ''} seleccionado{files.length !== 1 ? 's' : ''}
             </h3>
             <button
               onClick={(e) => { e.stopPropagation(); clearAllFiles(); }}
@@ -167,7 +163,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesSelected, onProce
           </div>
 
           <ul className="max-h-48 overflow-y-auto space-y-2 pr-2 scrollbar-thin">
-            {selectedFiles.map((file, index) => (
+            {files.map((file, index) => (
               <li
                 key={index}
                 className="group flex items-center gap-3 bg-white dark:bg-gray-800 p-3 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm hover:shadow-md transition-all duration-200"
@@ -198,11 +194,11 @@ export const FileUpload: React.FC<FileUploadProps> = ({ onFilesSelected, onProce
       {/* Process Button */}
       <button
         onClick={onProcess}
-        disabled={isLoading || selectedFiles.length === 0}
+        disabled={isLoading || files.length === 0}
         className={`
           relative w-full sm:w-auto px-8 py-3.5 rounded-xl font-semibold text-white
           transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-900
-          ${isLoading || selectedFiles.length === 0
+          ${isLoading || files.length === 0
             ? 'bg-gray-400 cursor-not-allowed'
             : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-lg hover:shadow-xl hover:-translate-y-0.5 focus:ring-blue-500'
           }
