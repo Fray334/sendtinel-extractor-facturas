@@ -184,19 +184,92 @@ export const extractInvoiceData = async (file: File, retries = 3): Promise<Invoi
   const deliveryNoteNumber = getDeliveryNoteNumber(file.name);
 
   // Enhanced prompt for complete extraction with multi-invoice support
+  // Includes special handling for image-based item descriptions and grouped items
   const prompt = `
     Analyze this document COMPLETELY and extract ALL information into a JSON LIST.
     Context: deliveryNoteNumber=${deliveryNoteNumber}.
 
-    ===== CRITICAL: COMPLETE LINE ITEM EXTRACTION =====
+    ===== CRITICAL: VISUAL ITEM RECOGNITION (IMAGE-BASED INVOICES) =====
     
-    **YOU MUST EXTRACT EVERY SINGLE LINE ITEM FROM THE INVOICE.**
-    - Count ALL products listed in the document.
-    - If the invoice lists 10 items, you MUST return 10 line items.
-    - If an item appears multiple times with different sizes/colors, extract EACH as a separate line item.
-    - Look for items in tables, lists, or any structured format.
-    - DO NOT summarize or group items. Extract EACH individual item separately.
-    - If you see "1x Nike Air Max, 2x Adidas Stan Smith", that's 2 line items, not 1.
+    **IMPORTANT: This invoice may use IMAGES instead of text to describe items.**
+    
+    - **Images of PEOPLE (adults, children, babies) WEARING CLOTHES**:
+      * These represent CLOTHING ITEMS. Describe what you see being worn.
+      * Examples: VESTIDO (dress), CONJUNTO (outfit/set), POLO (polo shirt), PANTALÓN (pants), 
+        PIJAMA (pajamas), CASACA (jacket), SUDADERA (sweatshirt), BODY (baby bodysuit), etc.
+    
+    - **Images of CLOTHING items directly (standalone)**:
+      * Describe the garment: VESTIDO DE NIÑA (girl's dress), CASACA (jacket), 
+        ROPA DE BEBÉ (baby clothes), SUDADERA (sweatshirt), PIJAMA (pajamas), etc.
+    
+    - **For the 'item' field**: Use SPANISH generic category based on what you SEE in the image.
+      * Person wearing a dress → "VESTIDO"
+      * Baby in an outfit → "CONJUNTO DE BEBÉ" or "ROPA DE BEBÉ"
+      * Standalone jacket image → "CASACA"
+    
+    ===== CRITICAL: GROUP-BASED ROW EXTRACTION & QUANTITY =====
+    
+    **QUANTITY EXTRACTION - PRIORITY ORDER (MOST IMPORTANT):**
+    1. **FIRST**: Look for EXPLICIT TEXT stating the quantity (e.g., "8 artículos", "6 items", "Qty: 5")
+       - If the invoice EXPLICITLY SAYS the number, USE THAT NUMBER. Do NOT guess or count images.
+    2. **SECOND**: If no explicit text, count images AND add "+X" abbreviations:
+       - Example: 3 visible images + "+3" notation = 6 items total
+       - Example: 5 images + "+2" = 7 items total
+    3. **NEVER** count fewer items than what is explicitly stated in the invoice.
+    
+    **UNDERSTAND THE INVOICE STRUCTURE:**
+    - Items are organized in VISUAL GROUPS (a row/section of images + quantity indicator)
+    - **EACH GROUP = ONE ROW in your output (one lineItem object)**
+    - **The QUANTITY = what the invoice EXPLICITLY STATES, or images + "+X" if no text**
+    
+    **ABBREVIATION NOTATION - CRITICAL:**
+    - "+3", "+2", "+5" etc. means ADDITIONAL items not fully displayed
+    - These are PART OF THE SAME GROUP, add them to the visible count
+    - Example: You see 3 product images and a "+3" badge → quantity = 6
+    - Example: 4 images shown + "+4" → quantity = 8
+    
+    **EXAMPLE:**
+    If the invoice shows:
+    - Group 1: Text says "8 artículos" with some images + "+3" → quantity: 8 (USE THE TEXT!)
+    - Group 2: 1 image, no text → quantity: 1
+    - Group 3: 3 images + "+3" shown, no explicit text → quantity: 6 (3 + 3)
+    - Group 4: Text "6 piezas" → quantity: 6
+    **Result: 4 lineItems with quantities 8, 1, 6, 6**
+    
+    ===== CRITICAL: VERIFY ALL GROUPS ARE EXTRACTED =====
+    
+    **LOOK FOR PART/PAGE INDICATORS:**
+    - The invoice may show indicators like: "Parte 1 of 5", "Part 2 of 5", "1/5", "2 de 5", etc.
+    - These tell you the TOTAL NUMBER of item groups in the invoice.
+    - **If it says "Parte X of 5", there are 5 groups total - you MUST extract ALL 5.**
+    
+    **GROUPS MAY SPAN MULTIPLE PAGES:**
+    - A single group might be split across two pages (e.g., images on page 1, continuation on page 2)
+    - Scan ALL pages carefully to find every group
+    - Do NOT miss groups that appear at page breaks or between pages
+    
+    **VERIFICATION STEP:**
+    - If the invoice says "Parte 3 of 5", verify you have extracted exactly 5 lineItems
+    - Count your extracted groups and compare with the indicator
+    - If you have fewer groups than indicated, RE-SCAN the document
+    
+    ===== CRITICAL: PRICE DISTRIBUTION =====
+    
+    **When individual prices are NOT shown for each group:**
+    1. Find the GRAND TOTAL of the invoice.
+    2. Count the TOTAL number of individual items across ALL groups.
+    3. Calculate the ROW TOTAL proportionally: unitPrice = (Row Quantity / Total Item Count) × Grand Total
+    4. This means unitPrice represents the TOTAL VALUE for that row/group, NOT per-item price.
+    
+    **EXAMPLE:**
+    - Total invoice: $150 USD
+    - Groups: 6 items, 1 item, 1 item, 6 items, 1 item = 15 total items
+    - Row 1 (6 items): unitPrice = (6/15) × 150 = $60
+    - Row 2 (1 item): unitPrice = (1/15) × 150 = $10
+    - Row 3 (1 item): unitPrice = (1/15) × 150 = $10
+    - Row 4 (6 items): unitPrice = (6/15) × 150 = $60
+    - Row 5 (1 item): unitPrice = (1/15) × 150 = $10
+    - **Total: 60 + 10 + 10 + 60 + 10 = $150 ✓**
     
     ===== MULTIPLE INVOICES DETECTION =====
     
@@ -230,14 +303,14 @@ export const extractInvoiceData = async (file: File, retries = 3): Promise<Invoi
 
     ===== LINE ITEM DETAILS =====
     
-    For EACH line item extract:
-    - **item**: SPANISH generic category (ZAPATILLAS, CAMISA, PANTALÓN, BOLSO, RELOJ, etc.)
-    - **brand**: Brand name (Nike, Adidas, Gucci, etc.)
-    - **model**: Specific model/variant/color/size info
-    - **pairs**: '2U' for shoes/gloves/socks, 'U' for single items
-    - **quantity**: Exact quantity
-    - **unitPrice**: Price per unit in original currency
-    - **unitPriceUSD**: Price per unit converted to USD
+    For EACH GROUP of items (each row) extract:
+    - **item**: SPANISH generic category based on visual content (VESTIDO, CONJUNTO, POLO, CASACA, PIJAMA, ROPA DE BEBÉ, etc.)
+    - **brand**: Brand name if visible, otherwise leave empty or infer from logo
+    - **model**: Specific details if visible (color, pattern, style)
+    - **pairs**: '2U' for shoes/gloves/socks, 'U' for clothing items
+    - **quantity**: Number of items IN THIS GROUP (count the images/items)
+    - **unitPrice**: Price per SINGLE item (calculated as Total / Total Items if not explicit)
+    - **unitPriceUSD**: Unit price converted to USD
 
     ===== FINANCIAL FIELDS =====
     
@@ -255,9 +328,12 @@ export const extractInvoiceData = async (file: File, retries = 3): Promise<Invoi
     ===== FINAL CHECK =====
     
     Before returning, verify:
-    1. Did you extract ALL line items? Count them.
-    2. Did you check ALL pages for multiple invoices?
-    3. Are all required fields populated?
+    1. Did you identify ALL visual groups of items?
+    2. Did you count items within each group for the quantity?
+    3. Did you describe items in SPANISH based on what you SEE in images?
+    4. Did you calculate unitPrice = Total / Total Items if prices weren't explicit?
+    5. Did you check ALL pages for multiple invoices?
+    6. Are all required fields populated?
     
     If a field cannot be found, INFER from context before returning null.
     `;

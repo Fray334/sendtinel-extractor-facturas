@@ -2,7 +2,7 @@
 import SparkMD5 from 'spark-md5';
 
 // Constants for file validation
-const MAX_FILE_SIZE_MB = 20;
+const MAX_FILE_SIZE_MB = 30;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 1500;
 const MIN_IMAGE_SIZE_BYTES = 10 * 1024; // 10KB - ignore tiny images (icons)
