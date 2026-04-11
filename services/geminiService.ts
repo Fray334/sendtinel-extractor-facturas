@@ -364,7 +364,7 @@ export const extractInvoiceData = async (file: File, retries = 3): Promise<Invoi
     const contents = { parts: [{ text: prompt }, ...contentParts] };
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash", // Reverting to the only working model version
+      model: "gemini-2.5-pro",
       contents: contents,
       config: {
         responseMimeType: "application/json",
@@ -384,16 +384,32 @@ export const extractInvoiceData = async (file: File, retries = 3): Promise<Invoi
     }));
 
   } catch (error: any) {
-    // Retry logic for 503 Service Unavailable
-    if (retries > 0 && (error.message?.includes('503') || error.status === 503 || error.code === 503)) {
-      console.warn(`Retrying ${file.name} due to 503 error. Attempts left: ${retries}`);
-      await delay(2000 * (4 - retries)); // Exponential backoff: 2s, 4s, 6s
+    const errorMsg = typeof error?.message === 'string' ? error.message : String(error);
+    const isRetryable =
+      error.status === 503 || error.code === 503 || errorMsg.includes('503') ||
+      error.status === 429 || error.code === 429 || errorMsg.includes('429') ||
+      errorMsg.includes('UNAVAILABLE') ||
+      errorMsg.includes('RESOURCE_EXHAUSTED') ||
+      errorMsg.includes('overloaded') ||
+      errorMsg.includes('high demand') ||
+      errorMsg.includes('rate limit');
+
+    if (retries > 0 && isRetryable) {
+      const backoffMs = Math.min(2000 * Math.pow(2, 3 - retries), 16000);
+      console.warn(`[GeminiService] Retrying ${file.name} (${error.status || error.code || 'transient'}). Waiting ${backoffMs}ms. Attempts left: ${retries}`);
+      await delay(backoffMs);
       return extractInvoiceData(file, retries - 1);
+    }
+
+    // Tag retryable errors so the queue knows to keep trying
+    if (isRetryable) {
+      const retryableError = new Error(errorMsg);
+      (retryableError as any).retryable = true;
+      throw retryableError;
     }
 
     console.error(`Error processing file ${file.name}:`, error);
     const errorMessage = error instanceof Error ? error.message : "An unknown error occurred with the AI model.";
-    // Return a single error entry for the file
     return [{
       fileName: file.name,
       deliveryNoteNumber,

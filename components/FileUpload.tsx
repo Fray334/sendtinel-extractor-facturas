@@ -18,6 +18,9 @@ const FileIcon: React.FC<{ type: string }> = ({ type }) => {
     jpg: 'text-purple-500',
     jpeg: 'text-purple-500',
     png: 'text-pink-500',
+    zip: 'text-amber-500',
+    rar: 'text-amber-600',
+    '7z': 'text-amber-600',
   };
 
   return (
@@ -116,7 +119,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ files, onFilesSelected, 
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx"
+          accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx,.zip,.rar,.7z"
           onChange={handleFileChange}
           className="hidden"
         />
@@ -138,7 +141,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({ files, onFilesSelected, 
               {' '}o arrastra tus archivos
             </p>
             <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-              PDF, JPG, PNG, DOCX, XLSX • Máximo 20MB por archivo
+              PDF, JPG, PNG, DOCX, XLSX, ZIP, RAR, 7z • Archivos comprimidos se extraen automáticamente
             </p>
           </div>
         </div>

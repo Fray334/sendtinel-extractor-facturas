@@ -3,20 +3,21 @@ import type { InvoiceData } from '../types';
 import { extractInvoiceData } from './geminiService';
 
 // Queue configuration - optimized for 150+ invoices
-const MAX_CONCURRENT = 1; // Reduced to avoid API overload
+const MAX_CONCURRENT = 1;
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 15000;
 const CIRCUIT_BREAKER_THRESHOLD = 3;
-const CIRCUIT_BREAKER_COOLDOWN_MS = 60000; // 60 seconds cooldown
+const CIRCUIT_BREAKER_COOLDOWN_MS = 60000;
 
 // Batch processing configuration
 const BATCH_SIZE = 50;
-const BATCH_DELAY_MS = 5000; // 5 second pause between batches
+const BATCH_DELAY_MS = 5000;
 
-// Backoff configuration - more aggressive for 503 errors
-const BACKOFF_BASE_MS = 3000;
-const BACKOFF_MAX_MS = 60000; // Up to 60 seconds
-const MAX_RETRIES = 5; // More retries for transient errors
+// Backoff configuration for transient errors (503, 429, UNAVAILABLE)
+const BACKOFF_BASE_MS = 5000;
+const BACKOFF_MAX_MS = 120_000; // Up to 2 minutes between retries
+const MAX_RETRIES_NON_RETRYABLE = 3; // Give up quickly on real errors (bad file, parse error, etc.)
+// No max retries for transient/availability errors — we keep going until success
 
 /**
  * Add random jitter to delay to avoid thundering herd
@@ -218,32 +219,41 @@ export class ProcessingQueue {
             this.emit('item-start', item);
 
             try {
-                // Process the file
                 const result = await this.processWithRetry(item);
                 item.status = 'completed';
                 item.result = result;
                 results.push(...result);
 
-                // Success: reduce delay (adaptive)
                 this.state.consecutiveErrors = 0;
                 this.state.currentDelay = Math.max(BASE_DELAY_MS, this.state.currentDelay - 100);
 
                 this.emit('item-complete', item);
             } catch (error) {
-                item.status = 'error';
-                item.error = error instanceof Error ? error.message : 'Unknown error';
+                const err = error instanceof Error ? error : new Error(String(error));
+                const transient = this.isTransientError(err as any);
 
-                // Failure: increase delay and check circuit breaker
-                this.state.consecutiveErrors++;
-                this.state.currentDelay = Math.min(MAX_DELAY_MS, this.state.currentDelay * 1.5);
+                if (transient) {
+                    // Re-queue: don't mark as permanent error — put it back to pending
+                    item.status = 'pending';
+                    item.error = undefined;
+                    console.warn(`[ProcessingQueue] ↩ Re-queued ${item.file.name} (transient error). Will retry after cooldown.`);
 
-                if (this.state.consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
-                    this.state.circuitBreakerActive = true;
-                    this.state.circuitBreakerUntil = Date.now() + CIRCUIT_BREAKER_COOLDOWN_MS;
-                    this.emit('circuit-breaker-activated');
+                    this.state.consecutiveErrors++;
+                    this.state.currentDelay = Math.min(MAX_DELAY_MS, this.state.currentDelay * 2);
+
+                    if (this.state.consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
+                        this.state.circuitBreakerActive = true;
+                        this.state.circuitBreakerUntil = Date.now() + CIRCUIT_BREAKER_COOLDOWN_MS;
+                        console.warn(`[ProcessingQueue] ⚡ Circuit breaker ON — pausing ${CIRCUIT_BREAKER_COOLDOWN_MS / 1000}s`);
+                        this.emit('circuit-breaker-activated');
+                    }
+                } else {
+                    item.status = 'error';
+                    item.error = err.message;
+                    this.state.consecutiveErrors++;
+                    this.state.currentDelay = Math.min(MAX_DELAY_MS, this.state.currentDelay * 1.5);
+                    this.emit('item-error', item);
                 }
-
-                this.emit('item-error', item);
             }
 
             this.activeWorkers--;
@@ -254,45 +264,80 @@ export class ProcessingQueue {
     }
 
     /**
-     * Process a single file with exponential backoff retry
+     * Process a single file with exponential backoff retry.
+     * Transient errors (503/429/UNAVAILABLE/high demand) retry indefinitely.
+     * Non-retryable errors (bad file, parse error) fail after MAX_RETRIES_NON_RETRYABLE.
      */
     private async processWithRetry(item: QueueItem): Promise<InvoiceData[]> {
-        let lastError: Error | null = null;
+        let nonRetryableAttempts = 0;
+        let transientAttempts = 0;
 
-        for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        while (true) {
             try {
-                // Use 0 retries here since we handle retries ourselves
                 const result = await extractInvoiceData(item.file, 0);
-                return result;
-            } catch (error) {
-                lastError = error instanceof Error ? error : new Error('Unknown error');
 
-                // Check if it's a retryable error (429, 503)
-                const errorMessage = lastError.message.toLowerCase();
-                const isRetryable =
-                    errorMessage.includes('503') ||
-                    errorMessage.includes('429') ||
-                    errorMessage.includes('overloaded') ||
-                    errorMessage.includes('rate limit');
-
-                if (!isRetryable || attempt === MAX_RETRIES) {
-                    throw lastError;
+                // extractInvoiceData returns error entries instead of throwing for non-retryable issues
+                const hasOnlyErrors = result.length > 0 && result.every(r => r.status === 'error');
+                if (hasOnlyErrors) {
+                    const errMsg = result[0].error || 'Unknown extraction error';
+                    const err = new Error(errMsg);
+                    (err as any).retryable = false;
+                    throw err;
                 }
 
-                // Exponential backoff with jitter
-                const baseBackoff = Math.min(
-                    BACKOFF_BASE_MS * Math.pow(2, attempt),
-                    BACKOFF_MAX_MS
-                );
-                const backoffTime = addJitter(baseBackoff);
-                item.retries = attempt + 1;
+                if (transientAttempts > 0) {
+                    console.log(`[ProcessingQueue] ✓ ${item.file.name} succeeded after ${transientAttempts} availability retries`);
+                }
+                return result;
+            } catch (error) {
+                const err = error instanceof Error ? error : new Error(String(error));
+                const isTransient = this.isTransientError(err);
 
-                console.log(`[ProcessingQueue] Retry ${item.retries}/${MAX_RETRIES} for ${item.file.name} - waiting ${backoffTime}ms`);
-                await this.delay(backoffTime);
+                if (isTransient) {
+                    transientAttempts++;
+                    item.retries = transientAttempts;
+                    const baseBackoff = Math.min(BACKOFF_BASE_MS * Math.pow(2, Math.min(transientAttempts - 1, 6)), BACKOFF_MAX_MS);
+                    const backoffTime = addJitter(baseBackoff);
+
+                    console.warn(
+                        `[ProcessingQueue] ⏳ ${item.file.name} — API unavailable (attempt ${transientAttempts}). ` +
+                        `Waiting ${Math.round(backoffTime / 1000)}s before retry...`
+                    );
+                    await this.delay(backoffTime);
+                    continue;
+                }
+
+                nonRetryableAttempts++;
+                if (nonRetryableAttempts < MAX_RETRIES_NON_RETRYABLE) {
+                    const backoffTime = addJitter(BACKOFF_BASE_MS * nonRetryableAttempts);
+                    console.warn(`[ProcessingQueue] Retry ${nonRetryableAttempts}/${MAX_RETRIES_NON_RETRYABLE} for ${item.file.name} (non-transient)`);
+                    await this.delay(backoffTime);
+                    continue;
+                }
+
+                throw err;
             }
         }
+    }
 
-        throw lastError || new Error('Processing failed');
+    /**
+     * Determine if an error is transient (API overload / rate limit) vs permanent (bad file).
+     */
+    private isTransientError(error: Error & { retryable?: boolean; status?: number; code?: number }): boolean {
+        if (error.retryable === true) return true;
+        if (error.retryable === false) return false;
+
+        const msg = error.message.toLowerCase();
+        return (
+            error.status === 503 || error.code === 503 || msg.includes('503') ||
+            error.status === 429 || error.code === 429 || msg.includes('429') ||
+            msg.includes('unavailable') ||
+            msg.includes('resource_exhausted') ||
+            msg.includes('overloaded') ||
+            msg.includes('high demand') ||
+            msg.includes('rate limit') ||
+            msg.includes('quota')
+        );
     }
 
     /**

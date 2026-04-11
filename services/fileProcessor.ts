@@ -1,11 +1,15 @@
 
 import SparkMD5 from 'spark-md5';
+import JSZip from 'jszip';
+import { Archive } from 'libarchive.js';
+
+Archive.init({ workerUrl: '/libarchive-worker.js' });
 
 // Constants for file validation
 const MAX_FILE_SIZE_MB = 30;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const MAX_IMAGE_DIMENSION = 1500;
-const MIN_IMAGE_SIZE_BYTES = 10 * 1024; // 10KB - ignore tiny images (icons)
+const MIN_IMAGE_SIZE_BYTES = 10 * 1024;
 
 const ALLOWED_MIME_TYPES = [
     'application/pdf',
@@ -13,11 +17,37 @@ const ALLOWED_MIME_TYPES = [
     'image/png',
     'image/webp',
     'image/gif',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // docx
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // xlsx
-    'application/msword', // doc
-    'application/vnd.ms-excel', // xls
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/msword',
+    'application/vnd.ms-excel',
 ];
+
+const SUPPORTED_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'docx', 'xlsx', 'doc', 'xls'];
+
+const ARCHIVE_EXTENSIONS = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2'];
+const ARCHIVE_MIME_TYPES = [
+    'application/zip', 'application/x-zip-compressed',
+    'application/x-rar-compressed', 'application/vnd.rar',
+    'application/x-7z-compressed',
+    'application/x-compressed', 'application/x-compress',
+    'application/gzip', 'application/x-gzip',
+    'application/x-tar',
+    'application/x-bzip2',
+];
+
+const EXT_TO_MIME: Record<string, string> = {
+    pdf: 'application/pdf',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    doc: 'application/msword',
+    xls: 'application/vnd.ms-excel',
+};
 
 export interface ValidationResult {
     valid: boolean;
@@ -238,6 +268,120 @@ export const filterDuplicates = (
  */
 export const isRelevantImage = (size: number): boolean => {
     return size >= MIN_IMAGE_SIZE_BYTES;
+};
+
+const isArchiveFile = (file: File): boolean => {
+    const ext = file.name.toLowerCase().split('.').pop() || '';
+    return ARCHIVE_EXTENSIONS.includes(ext) || ARCHIVE_MIME_TYPES.includes(file.type);
+};
+
+const isZipFile = (file: File): boolean => {
+    const ext = file.name.toLowerCase().split('.').pop();
+    return ext === 'zip' || file.type === 'application/zip' || file.type === 'application/x-zip-compressed';
+};
+
+/**
+ * Flatten nested objects from libarchive.js into a list of { path, file } entries.
+ */
+const flattenArchiveOutput = (obj: any, prefix = ''): { path: string; file: File }[] => {
+    const entries: { path: string; file: File }[] = [];
+    for (const key of Object.keys(obj)) {
+        const value = obj[key];
+        const fullPath = prefix ? `${prefix}/${key}` : key;
+        if (value instanceof File) {
+            entries.push({ path: fullPath, file: value });
+        } else if (value && typeof value === 'object') {
+            entries.push(...flattenArchiveOutput(value, fullPath));
+        }
+    }
+    return entries;
+};
+
+/**
+ * Extract files from a ZIP archive using JSZip (fast, reliable for ZIP).
+ */
+const extractZipContents = async (zipFile: File): Promise<File[]> => {
+    const zip = await JSZip.loadAsync(await zipFile.arrayBuffer());
+    const files: File[] = [];
+
+    for (const [path, entry] of Object.entries(zip.files)) {
+        if (entry.dir) continue;
+        if (path.startsWith('__MACOSX') || path.split('/').some(p => p.startsWith('.'))) continue;
+
+        const ext = path.toLowerCase().split('.').pop();
+        if (!ext || !SUPPORTED_EXTENSIONS.includes(ext)) continue;
+
+        const blob = await entry.async('blob');
+        const fileName = path.split('/').pop() || path;
+        files.push(new File([blob], fileName, {
+            type: EXT_TO_MIME[ext] || 'application/octet-stream',
+        }));
+    }
+
+    return files;
+};
+
+/**
+ * Extract files from a RAR/7z/other archive using libarchive.js (WASM-based).
+ */
+const extractWithLibarchive = async (archiveFile: File): Promise<File[]> => {
+    const archive = await Archive.open(archiveFile);
+    const extracted = await archive.extractFiles();
+    const flatEntries = flattenArchiveOutput(extracted);
+    const files: File[] = [];
+
+    for (const { path, file } of flatEntries) {
+        if (path.startsWith('__MACOSX') || path.split('/').some(p => p.startsWith('.'))) continue;
+
+        const ext = file.name.toLowerCase().split('.').pop();
+        if (!ext || !SUPPORTED_EXTENSIONS.includes(ext)) continue;
+
+        // libarchive.js returns Files with type 'application/octet-stream'; fix the MIME
+        const correctedFile = new File([file], file.name, {
+            type: EXT_TO_MIME[ext] || file.type,
+            lastModified: file.lastModified,
+        });
+        files.push(correctedFile);
+    }
+
+    return files;
+};
+
+/**
+ * Extract supported files from archives (ZIP, RAR, 7z, etc.).
+ * Non-archive files pass through unchanged.
+ */
+export const extractFromArchives = async (
+    files: File[],
+    onProgress?: (message: string) => void,
+): Promise<{ files: File[]; extractedCount: number; archiveNames: string[] }> => {
+    const result: File[] = [];
+    let extractedCount = 0;
+    const archiveNames: string[] = [];
+
+    for (const file of files) {
+        if (!isArchiveFile(file)) {
+            result.push(file);
+            continue;
+        }
+
+        archiveNames.push(file.name);
+        onProgress?.(`Descomprimiendo ${file.name}...`);
+
+        try {
+            const extracted = isZipFile(file)
+                ? await extractZipContents(file)
+                : await extractWithLibarchive(file);
+
+            result.push(...extracted);
+            extractedCount += extracted.length;
+            console.log(`[FileProcessor] Extracted ${extracted.length} files from ${file.name}`);
+        } catch (err) {
+            console.warn(`[FileProcessor] Failed to extract ${file.name}:`, err);
+        }
+    }
+
+    return { files: result, extractedCount, archiveNames };
 };
 
 /**

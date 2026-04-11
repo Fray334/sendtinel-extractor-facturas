@@ -1,11 +1,12 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Header } from './components/Header';
+import { useAuth } from './src/services/AuthContext';
 import { FileUpload } from './components/FileUpload';
 import { InvoiceTable } from './components/InvoiceTable';
 import { ProgressBar } from './components/ProgressBar';
 import { extractInvoiceData } from './services/geminiService';
-import { processFiles, filterDuplicates, type ProcessedFile, type ValidationResult } from './services/fileProcessor';
+import { processFiles, filterDuplicates, extractFromArchives, type ProcessedFile, type ValidationResult } from './services/fileProcessor';
 import { getCachedResult, setCachedResult, getCacheStats, cleanupCache } from './services/cacheService';
 import type { InvoiceData, FlatInvoiceData } from './types';
 import { StatusCard } from './components/StatusCard';
@@ -18,7 +19,8 @@ const CIRCUIT_BREAKER_THRESHOLD = 3;
 const CIRCUIT_BREAKER_COOLDOWN_MS = 30000;
 const BACKOFF_BASE_MS = 2000;
 const BACKOFF_MAX_MS = 16000;
-const MAX_RETRIES = 3;
+const MAX_RETRIES = 5;
+const MAX_FINAL_RETRY_ROUNDS = 3;
 
 interface ProcessingStats {
   total: number;
@@ -26,10 +28,15 @@ interface ProcessingStats {
   cached: number;
   errors: number;
   duplicatesSkipped: number;
+  duplicateNames: string[];
   compressionSavings: number;
+  extractedFromArchives: number;
+  retryRounds: number;
+  retriedSuccessfully: number;
 }
 
 const App: React.FC = () => {
+  const { user, signOut } = useAuth();
   const [invoiceData, setInvoiceData] = useState<InvoiceData[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +54,9 @@ const App: React.FC = () => {
   const [isCancelled, setIsCancelled] = useState(false);
   const cancellationRef = useRef(false);
   const cancelResolverRef = useRef<(() => void) | null>(null);
+
+  // Duplicates detail visibility
+  const [showDuplicates, setShowDuplicates] = useState(false);
 
   // Cleanup cache on mount
   useEffect(() => {
@@ -94,25 +104,37 @@ const App: React.FC = () => {
 
   const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+  const isTransientError = (error: unknown): boolean => {
+    const msg = error instanceof Error ? error.message : String(error);
+    return (
+      (error as any)?.retryable === true ||
+      msg.includes('503') || msg.includes('429') ||
+      msg.includes('UNAVAILABLE') || msg.includes('high demand') ||
+      msg.includes('overloaded') || msg.includes('rate limit') ||
+      msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')
+    );
+  };
+
   const processWithRetry = async (
     file: File,
     retryCount = 0
   ): Promise<InvoiceData[]> => {
     try {
-      return await extractInvoiceData(file, 0);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message.toLowerCase() : '';
-      const isRetryable =
-        errorMessage.includes('503') ||
-        errorMessage.includes('429') ||
-        errorMessage.includes('overloaded') ||
-        errorMessage.includes('rate limit');
+      const results = await extractInvoiceData(file, 0);
 
-      if (isRetryable && retryCount < MAX_RETRIES) {
+      const allErrors = results.length > 0 && results.every(r => r.status === 'error');
+      if (allErrors && isTransientError(new Error(results[0].error || ''))) {
+        throw Object.assign(new Error(results[0].error || 'Transient error'), { retryable: true });
+      }
+
+      return results;
+    } catch (error) {
+      if (isTransientError(error) && retryCount < MAX_RETRIES) {
         const backoffTime = Math.min(
           BACKOFF_BASE_MS * Math.pow(2, retryCount),
           BACKOFF_MAX_MS
         );
+        console.warn(`[App] Retry ${retryCount + 1}/${MAX_RETRIES} for ${file.name} — waiting ${backoffTime}ms`);
         await delay(backoffTime);
         return processWithRetry(file, retryCount + 1);
       }
@@ -122,27 +144,24 @@ const App: React.FC = () => {
 
   const handleProcessInvoices = useCallback(async () => {
     if (files.length === 0) {
-      setError("Please select files to process.");
+      setError("Selecciona archivos para procesar.");
       return;
     }
 
-    // Reset cancellation state
     cancellationRef.current = false;
     setIsCancelled(false);
+    setShowDuplicates(false);
 
-    // Start timer
     const processingStartTime = Date.now();
     setStartTime(processingStartTime);
     setElapsedTime(0);
-
-    // reset cancel resolver
     cancelResolverRef.current = null;
 
     setIsLoading(true);
     setError(null);
-    setInvoiceData([]);  // Clear previous results
-    setStats(null);      // Clear previous stats
-    setCurrentFile('');  // Clear current file name
+    setInvoiceData([]);
+    setStats(null);
+    setCurrentFile('');
     setCircuitBreakerActive(false);
 
     const processingStats: ProcessingStats = {
@@ -151,20 +170,31 @@ const App: React.FC = () => {
       cached: 0,
       errors: 0,
       duplicatesSkipped: 0,
+      duplicateNames: [],
       compressionSavings: 0,
+      extractedFromArchives: 0,
+      retryRounds: 0,
+      retriedSuccessfully: 0,
     };
 
-    // Set initial stats immediately so progress bar shows correct total
     setStats({ ...processingStats });
 
     try {
-      // Phase 1: Validate and compress files
-      setCurrentFile('Validating and compressing files...');
-      const { processed, invalid, totalOriginalSize, totalProcessedSize } = await processFiles(files);
+      // Phase 0: Extract archives (ZIP → individual files)
+      setCurrentFile('Extrayendo archivos comprimidos...');
+      const { files: expandedFiles, extractedCount } = await extractFromArchives(
+        files,
+        (msg) => setCurrentFile(msg),
+      );
+      processingStats.extractedFromArchives = extractedCount;
+      processingStats.total = expandedFiles.length;
+      setStats({ ...processingStats });
 
+      // Phase 1: Validate and compress files
+      setCurrentFile('Validando y comprimiendo archivos...');
+      const { processed, invalid, totalOriginalSize, totalProcessedSize } = await processFiles(expandedFiles);
       processingStats.compressionSavings = totalOriginalSize - totalProcessedSize;
 
-      // Report invalid files
       if (invalid.length > 0) {
         const invalidErrors = invalid.map(v => ({
           fileName: v.file.name,
@@ -176,22 +206,21 @@ const App: React.FC = () => {
         processingStats.errors += invalid.length;
       }
 
-      // Filter duplicates
+      // Phase 2: Filter duplicates (track names)
       const existingHashes = new Set<string>();
       const { unique, duplicates } = filterDuplicates(processed, existingHashes);
       processingStats.duplicatesSkipped = duplicates.length;
+      processingStats.duplicateNames = duplicates.map(d => d.originalFile.name);
 
-      // Phase 2 & 3: Process with queue and caching
+      // Shared queue state
       let consecutiveErrors = 0;
       let currentDelay = BASE_DELAY_MS;
       let circuitBreakerUntil = 0;
 
-      // Process files with concurrency control
-      const queue = [...unique];
-      const activePromises: Promise<void>[] = [];
+      // Track failed items for final retry
+      const failedItems = new Map<string, ProcessedFile>();
 
       const processFile = async (item: ProcessedFile) => {
-        // Check circuit breaker
         if (Date.now() < circuitBreakerUntil) {
           const waitTime = circuitBreakerUntil - Date.now();
           setCircuitBreakerActive(true);
@@ -203,10 +232,8 @@ const App: React.FC = () => {
 
         setCurrentFile(item.originalFile.name);
 
-        // Check cache first
         const cachedResult = getCachedResult(item.hash);
         if (cachedResult) {
-          // Update filenames in cached results
           const updatedCached = cachedResult.map(r => ({
             ...r,
             fileName: item.originalFile.name,
@@ -215,19 +242,27 @@ const App: React.FC = () => {
           setInvoiceData(prev => [...prev, ...updatedCached]);
           processingStats.cached++;
           processingStats.processed++;
+          failedItems.delete(item.originalFile.name);
+          setStats({ ...processingStats });
           return;
         }
 
         try {
           const results = await processWithRetry(item.processedFile);
 
-          // Cache the results
+          const errors = results.filter(r => r.status === 'error');
           setCachedResult(item.hash, item.originalFile.name, results);
 
           setInvoiceData(prev => [...prev, ...results]);
           processingStats.processed++;
 
-          // Success: reduce delay
+          if (errors.length > 0) {
+            processingStats.errors += errors.length;
+            failedItems.set(item.originalFile.name, item);
+          } else {
+            failedItems.delete(item.originalFile.name);
+          }
+
           consecutiveErrors = 0;
           currentDelay = Math.max(BASE_DELAY_MS, currentDelay - 100);
         } catch (err) {
@@ -239,8 +274,8 @@ const App: React.FC = () => {
           };
           setInvoiceData(prev => [...prev, errorResult]);
           processingStats.errors++;
+          failedItems.set(item.originalFile.name, item);
 
-          // Failure: increase delay and check circuit breaker
           consecutiveErrors++;
           currentDelay = Math.min(MAX_DELAY_MS, currentDelay * 1.5);
 
@@ -249,56 +284,80 @@ const App: React.FC = () => {
           }
         }
 
-        // Adaptive delay
+        setStats({ ...processingStats });
+
         if (!cancellationRef.current) {
           await delay(currentDelay);
         }
       };
 
-      // Create a promise that resolves when cancellation occurs
       const cancelPromise = new Promise<void>((resolve) => {
         cancelResolverRef.current = resolve;
       });
 
-      // Process with limited concurrency
-      while ((queue.length > 0 || activePromises.length > 0) && !cancellationRef.current) {
-        // Check for cancellation
-        if (cancellationRef.current) {
-          break;
+      // --- Run queue helper ---
+      const runQueue = async (itemsToProcess: ProcessedFile[]) => {
+        const queue = [...itemsToProcess];
+        const activePromises: Promise<void>[] = [];
+
+        while ((queue.length > 0 || activePromises.length > 0) && !cancellationRef.current) {
+          while (queue.length > 0 && activePromises.length < MAX_CONCURRENT && !cancellationRef.current) {
+            const item = queue.shift()!;
+            const promise = processFile(item).then(() => {
+              const idx = activePromises.indexOf(promise);
+              if (idx > -1) activePromises.splice(idx, 1);
+            });
+            activePromises.push(promise);
+          }
+
+          if (activePromises.length > 0) {
+            await Promise.race([...activePromises, cancelPromise]);
+          }
         }
 
-        // Start new tasks up to MAX_CONCURRENT
-        while (queue.length > 0 && activePromises.length < MAX_CONCURRENT && !cancellationRef.current) {
-          const item = queue.shift()!;
-          const promise = processFile(item).then(() => {
-            const index = activePromises.indexOf(promise);
-            if (index > -1) activePromises.splice(index, 1);
-          });
-          activePromises.push(promise);
+        if (!cancellationRef.current && activePromises.length > 0) {
+          await Promise.all(activePromises);
         }
+      };
 
-        // Wait for at least one to complete
-        if (activePromises.length > 0) {
-          await Promise.race([...activePromises, cancelPromise]);
-        }
+      // Phase 3: Main processing
+      await runQueue(unique);
+
+      // Phase 4: Final retry rounds — reprocess ALL errored files
+      for (let round = 1; round <= MAX_FINAL_RETRY_ROUNDS && failedItems.size > 0 && !cancellationRef.current; round++) {
+        console.log(`[App] Retry round ${round}/${MAX_FINAL_RETRY_ROUNDS}: ${failedItems.size} files with errors`);
+        setCurrentFile(`Ronda de reintentos ${round}/${MAX_FINAL_RETRY_ROUNDS}: ${failedItems.size} archivo(s) con error...`);
+
+        const itemsToRetry = Array.from(failedItems.values());
+        const retryFileNames = new Set(itemsToRetry.map(i => i.originalFile.name));
+        const errorCountBefore = failedItems.size;
+
+        // Remove previous error entries from state so processFile can re-add fresh results
+        setInvoiceData(prev => prev.filter(d => !(retryFileNames.has(d.fileName) && d.status === 'error')));
+        processingStats.errors = Math.max(0, processingStats.errors - itemsToRetry.length);
+
+        // Reset circuit breaker state for fresh round
+        consecutiveErrors = 0;
+        currentDelay = BASE_DELAY_MS;
+        circuitBreakerUntil = 0;
+
+        await delay(5000); // Brief cooldown before retry round
+
+        await runQueue(itemsToRetry);
+
+        const succeeded = errorCountBefore - failedItems.size;
+        processingStats.retryRounds = round;
+        processingStats.retriedSuccessfully += succeeded;
+        setStats({ ...processingStats });
       }
 
-      // Check for cancellation one last time
-      if (cancellationRef.current) {
-        // Optionally wait for pending requests or just exit
-        // We'll let them finish in background but UI shows cancelled
-      } else if (activePromises.length > 0) {
-        await Promise.all(activePromises);
-      }
-
-      setStats(processingStats);
+      setStats({ ...processingStats });
     } catch (err) {
       console.error(err);
-      setError(err instanceof Error ? err.message : "An unknown error occurred during processing.");
+      setError(err instanceof Error ? err.message : "Ocurrió un error desconocido durante el procesamiento.");
     } finally {
       setIsLoading(false);
       setCurrentFile('');
-      // Set final elapsed time
       if (startTime) {
         setElapsedTime(Date.now() - startTime);
       }
@@ -416,7 +475,7 @@ const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-gray-50 to-slate-100 dark:from-slate-950 dark:via-gray-950 dark:to-slate-900 text-gray-800 dark:text-gray-200">
-      <Header />
+      <Header userEmail={user?.email} onSignOut={signOut} />
       <main className="container mx-auto p-4 md:p-8">
         {/* Main Upload Card */}
         <div className="max-w-4xl mx-auto bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl shadow-xl border border-gray-100 dark:border-gray-700 p-6 md:p-8">
@@ -519,7 +578,13 @@ const App: React.FC = () => {
                       <div>
                         <h3 className="font-semibold text-gray-900 dark:text-white">Procesamiento Completado</h3>
                         <p className="text-sm text-gray-500 dark:text-gray-400">
-                          {stats.processed} procesados • {stats.cached} desde caché • {stats.errors} errores • {stats.duplicatesSkipped} duplicados omitidos{stats.compressionSavings > 0 ? ` • ${formatBytes(stats.compressionSavings)} ahorrados` : ''}
+                          {stats.processed} procesados • {stats.cached} desde caché • {stats.errors} errores
+                          {stats.duplicatesSkipped > 0 && (
+                            <> • <button onClick={() => setShowDuplicates(v => !v)} className="underline decoration-dotted hover:text-blue-500 transition-colors">{stats.duplicatesSkipped} duplicados omitidos</button></>
+                          )}
+                          {stats.extractedFromArchives > 0 && ` • ${stats.extractedFromArchives} extraídos de ZIP`}
+                          {stats.retriedSuccessfully > 0 && ` • ${stats.retriedSuccessfully} recuperados en reintentos`}
+                          {stats.compressionSavings > 0 && ` • ${formatBytes(stats.compressionSavings)} ahorrados`}
                         </p>
                       </div>
                     </>
@@ -537,6 +602,41 @@ const App: React.FC = () => {
                   Reiniciar
                 </button>
               </div>
+
+              {/* Duplicate Files Detail */}
+              {showDuplicates && stats.duplicateNames && stats.duplicateNames.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+                  <div className="flex items-center gap-2 mb-2">
+                    <svg className="w-4 h-4 text-amber-500" fill="currentColor" viewBox="0 0 20 20">
+                      <path fillRule="evenodd" d="M5 4a2 2 0 012-2h6a2 2 0 012 2v14l-5-2.5L5 18V4z" clipRule="evenodd" />
+                    </svg>
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
+                      Archivos duplicados omitidos ({stats.duplicateNames.length}):
+                    </span>
+                  </div>
+                  <ul className="max-h-32 overflow-y-auto space-y-1 pl-6">
+                    {stats.duplicateNames.map((name, i) => (
+                      <li key={i} className="text-xs text-gray-500 dark:text-gray-400 truncate flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 bg-amber-400 rounded-full flex-shrink-0" />
+                        {name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Retry Rounds Info */}
+              {stats.retryRounds > 0 && (
+                <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+                  <p className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                    <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                    {stats.retryRounds} ronda{stats.retryRounds > 1 ? 's' : ''} de reintentos • {stats.retriedSuccessfully} archivo{stats.retriedSuccessfully !== 1 ? 's' : ''} recuperado{stats.retriedSuccessfully !== 1 ? 's' : ''}
+                    {stats.errors > 0 && ` • ${stats.errors} sin resolver`}
+                  </p>
+                </div>
+              )}
 
               {/* Elapsed Time Display */}
               {elapsedTime > 0 && (
@@ -566,7 +666,7 @@ const App: React.FC = () => {
             <StatusCard
               type="info"
               title="Listo para Comenzar"
-              message="Sube tus archivos de facturas (PDF, JPG, DOCX, XLSX) y haz clic en 'Procesar Facturas' para comenzar el análisis automático."
+              message="Sube tus archivos de facturas (PDF, JPG, DOCX, ZIP, RAR, 7z) y haz clic en 'Procesar Facturas' para comenzar el análisis automático."
             />
           </div>
         )}

@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Copied from node_modules (regenerate with: copy from node_modules/libarchive.js/dist/)
+public/libarchive-worker.js
+public/libarchive.wasm
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

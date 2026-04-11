@@ -72,7 +72,8 @@ export const cleanupCache = (): void => {
 };
 
 /**
- * Get cached result for a file hash
+ * Get cached result for a file hash.
+ * Returns null (cache miss) if any cached entry has errors, so the file gets reprocessed.
  */
 export const getCachedResult = (hash: string): InvoiceData[] | null => {
     try {
@@ -82,13 +83,19 @@ export const getCachedResult = (hash: string): InvoiceData[] | null => {
         if (cached) {
             const entry: CacheEntry = JSON.parse(cached);
 
-            // Check if expired
             if (Date.now() - entry.timestamp > MAX_CACHE_AGE_MS) {
                 localStorage.removeItem(cacheKey);
                 return null;
             }
 
-            // Mark results as from cache
+            const hasErrors = entry.data.some(item => item.status === 'error');
+            if (hasErrors) {
+                console.log(`[Cache] Discarding cached data for "${entry.fileName}" — contains errors, will reprocess.`);
+                localStorage.removeItem(cacheKey);
+                removeCacheIndexEntry(hash);
+                return null;
+            }
+
             return entry.data.map(item => ({
                 ...item,
                 fromCache: true,
@@ -102,13 +109,36 @@ export const getCachedResult = (hash: string): InvoiceData[] | null => {
 };
 
 /**
- * Store result in cache
+ * Remove a single entry from the cache index (internal helper)
+ */
+const removeCacheIndexEntry = (hash: string): void => {
+    const index = getCacheIndex();
+    index.entries = index.entries.filter(e => e.hash !== hash);
+    saveCacheIndex(index);
+};
+
+/**
+ * Remove a cached result by hash
+ */
+export const removeCachedResult = (hash: string): void => {
+    localStorage.removeItem(CACHE_KEY_PREFIX + hash);
+    removeCacheIndexEntry(hash);
+};
+
+/**
+ * Store result in cache. Only caches if ALL entries are successful.
  */
 export const setCachedResult = (
     hash: string,
     fileName: string,
     data: InvoiceData[]
 ): void => {
+    const hasErrors = data.some(item => item.status === 'error');
+    if (hasErrors) {
+        console.log(`[Cache] Skipping cache for "${fileName}" — results contain errors.`);
+        return;
+    }
+
     try {
         const cacheKey = CACHE_KEY_PREFIX + hash;
         const entry: CacheEntry = {
