@@ -364,7 +364,7 @@ export const extractInvoiceData = async (file: File, retries = 3): Promise<Invoi
     const contents = { parts: [{ text: prompt }, ...contentParts] };
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-pro",
+      model: "gemini-2.5-flash",
       contents: contents,
       config: {
         responseMimeType: "application/json",
