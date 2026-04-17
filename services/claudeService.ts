@@ -111,9 +111,7 @@ async function resizeImageIfNeeded(base64: string, mimeType: string): Promise<{ 
 
 const extractTextFromDocx = async (file: File): Promise<string> => {
   const arrayBuffer = await file.arrayBuffer();
-  // @ts-ignore
   if (window.mammoth) {
-    // @ts-ignore
     const result = await window.mammoth.extractRawText({ arrayBuffer });
     return result.value;
   }
@@ -151,17 +149,12 @@ const extractImagesFromDocx = async (file: File): Promise<{ data: string; mediaT
 
 const extractTextFromXlsx = async (file: File): Promise<string> => {
   const arrayBuffer = await file.arrayBuffer();
-  // @ts-ignore
   if (window.XLSX) {
-    // @ts-ignore
     const workbook = window.XLSX.read(arrayBuffer, { type: 'array' });
     let text = '';
-    // @ts-ignore
     workbook.SheetNames.forEach((sheetName: string) => {
-      // @ts-ignore
       const sheet = workbook.Sheets[sheetName];
-      // @ts-ignore
-      text += window.XLSX.utils.sheet_to_csv(sheet) + '\n';
+      text += window.XLSX!.utils.sheet_to_csv(sheet) + '\n';
     });
     return text;
   }

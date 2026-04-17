@@ -6,11 +6,6 @@ interface InvoiceTableProps {
     data: FlatInvoiceData[];
 }
 
-declare global {
-    interface Window {
-        XLSX: any;
-    }
-}
 
 const ExportButton: React.FC<{ data: FlatInvoiceData[] }> = ({ data }) => {
     const handleExport = () => {
