@@ -32,7 +32,9 @@ class RateLimiter {
   async waitForSlot(): Promise<void> {
     const now = Date.now();
     const windowStart = now - 60_000;
-    this.timestamps = this.timestamps.filter(t => t > windowStart);
+    while (this.timestamps.length > 0 && this.timestamps[0] <= windowStart) {
+      this.timestamps.shift();
+    }
 
     if (this.timestamps.length >= this.currentMaxRPM) {
       const oldest = this.timestamps[0];
