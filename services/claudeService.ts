@@ -217,15 +217,15 @@ const extractionTool: Anthropic.Tool = {
           properties: {
             invoiceNumber: { type: 'string', description: 'Número de factura / Order Number / PO Number' },
             date: { type: 'string', description: 'Fecha en formato dd/MM/yyyy' },
-            businessName: { type: ['string', 'null'] as any, description: 'Nombre del negocio/vendedor (del logo o header)' },
-            customerName: { type: ['string', 'null'] as any, description: 'Nombre del cliente facturado' },
-            client: { type: ['string', 'null'] as any, description: 'Cliente (puede diferir del customerName)' },
-            country: { type: ['string', 'null'] as any, description: 'País origen ISO 3166-1 alpha-2' },
+            businessName: { type: ['string', 'null'], description: 'Nombre del negocio/vendedor (del logo o header)' },
+            customerName: { type: ['string', 'null'], description: 'Nombre del cliente facturado' },
+            client: { type: ['string', 'null'], description: 'Cliente (puede diferir del customerName)' },
+            country: { type: ['string', 'null'], description: 'País origen ISO 3166-1 alpha-2' },
             currency: { type: 'string', description: 'Código moneda (USD, EUR, PEN)' },
             total: { type: 'number', description: 'Total en moneda original' },
             totalUSD: { type: 'number', description: 'Total convertido a USD' },
-            adjustmentAmount: { type: ['number', 'null'] as any, description: 'Impuestos + envío + descuentos (moneda original). 0 si no hay.' },
-            adjustmentAmountUSD: { type: ['number', 'null'] as any, description: 'adjustmentAmount en USD' },
+            adjustmentAmount: { type: ['number', 'null'], description: 'Impuestos + envío + descuentos (moneda original). 0 si no hay.' },
+            adjustmentAmountUSD: { type: ['number', 'null'], description: 'adjustmentAmount en USD' },
             documentType: { type: 'string', enum: ['Invoice', 'Affidavit'], description: 'Tipo de documento' },
             lineItems: {
               type: 'array',
@@ -234,8 +234,8 @@ const extractionTool: Anthropic.Tool = {
                 type: 'object',
                 properties: {
                   item: { type: 'string', description: 'Categoría genérica en español, 1-2 palabras' },
-                  brand: { type: ['string', 'null'] as any },
-                  model: { type: ['string', 'null'] as any, description: 'Detalles/diseño del producto' },
+                  brand: { type: ['string', 'null'] },
+                  model: { type: ['string', 'null'], description: 'Detalles/diseño del producto' },
                   pairs: { type: 'string', enum: ['U', '2U'], description: '2U para zapatos/guantes, U para ropa' },
                   quantity: { type: 'integer', description: 'Cantidad en este grupo' },
                   unitPrice: { type: 'number', description: 'Valor total de la fila (moneda original)' },
@@ -250,7 +250,7 @@ const extractionTool: Anthropic.Tool = {
       },
     },
     required: ['invoices'],
-  },
+  } as Anthropic.Tool['input_schema'],
 };
 
 export const extractInvoiceData = async (file: File): Promise<InvoiceData[]> => {
