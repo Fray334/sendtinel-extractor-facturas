@@ -481,7 +481,7 @@ const App: React.FC = () => {
   }, [files]);
 
   const flatData = useMemo(() => flattenInvoiceData(invoiceData), [invoiceData]);
-  const cacheStats = useMemo(() => getCacheStats(), [invoiceData]);
+  const cacheStats = useMemo(() => getCacheStats(), [isLoading]);
 
   const formatBytes = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
