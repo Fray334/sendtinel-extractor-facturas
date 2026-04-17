@@ -169,7 +169,10 @@ export const setCachedResult = (
 };
 
 export const isInCache = (hash: string): boolean => {
-    return getCachedResult(hash) !== null;
+    const index = getCacheIndex();
+    const entry = index.entries.find(e => e.hash === hash);
+    if (!entry) return false;
+    return Date.now() - entry.timestamp <= MAX_CACHE_AGE_MS;
 };
 
 export const clearCache = (): void => {
