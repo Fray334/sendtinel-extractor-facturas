@@ -1,5 +1,6 @@
 
 import type { InvoiceData } from '../types';
+import { formatBytes } from '../utils/format';
 
 const CACHE_KEY_PREFIX = 'invoice_cache_';
 const CACHE_INDEX_KEY = 'invoice_cache_index';
@@ -200,18 +201,8 @@ export const getCacheStats = (): {
         }
     });
 
-    // Format size
-    let sizeStr: string;
-    if (totalSize < 1024) {
-        sizeStr = `${totalSize} B`;
-    } else if (totalSize < 1024 * 1024) {
-        sizeStr = `${(totalSize / 1024).toFixed(1)} KB`;
-    } else {
-        sizeStr = `${(totalSize / (1024 * 1024)).toFixed(1)} MB`;
-    }
-
     return {
         totalEntries: index.entries.length,
-        cacheSize: sizeStr,
+        cacheSize: formatBytes(totalSize),
     };
 };

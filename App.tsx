@@ -8,6 +8,7 @@ import { ProgressBar } from './components/ProgressBar';
 import { extractInvoiceData } from './services/claudeService';
 import { processFiles, filterDuplicates, extractFromArchives, type ProcessedFile, type ValidationResult } from './services/fileProcessor';
 import { getCachedResult, setCachedResult, getCacheStats, cleanupCache } from './services/cacheService';
+import { formatBytes } from './utils/format';
 import type { InvoiceData, FlatInvoiceData } from './types';
 import { StatusCard } from './components/StatusCard';
 
@@ -482,12 +483,6 @@ const App: React.FC = () => {
 
   const flatData = useMemo(() => flattenInvoiceData(invoiceData), [invoiceData]);
   const cacheStats = useMemo(() => getCacheStats(), [isLoading]);
-
-  const formatBytes = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-gray-50 to-slate-100 dark:from-slate-950 dark:via-gray-950 dark:to-slate-900 text-gray-800 dark:text-gray-200">
