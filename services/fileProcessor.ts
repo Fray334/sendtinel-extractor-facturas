@@ -139,17 +139,12 @@ export const validateFile = async (file: File): Promise<ValidationResult> => {
  */
 export const compressImage = (file: File): Promise<File> => {
     return new Promise((resolve, reject) => {
-        // Only process image files
         if (!file.type.startsWith('image/')) {
             resolve(file);
             return;
         }
 
         const img = new Image();
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-
-        // Create object URL — must be revoked in every exit path to avoid leaks
         const objectUrl = URL.createObjectURL(file);
 
         img.onload = () => {
@@ -157,13 +152,12 @@ export const compressImage = (file: File): Promise<File> => {
 
             let { width, height } = img;
 
-            // Check if resizing is needed
             if (width <= MAX_IMAGE_DIMENSION && height <= MAX_IMAGE_DIMENSION) {
-                resolve(file); // No compression needed
+                resolve(file);
                 return;
             }
 
-            // Calculate new dimensions maintaining aspect ratio
+            // Only allocate canvas when we know a resize is needed
             if (width > height) {
                 if (width > MAX_IMAGE_DIMENSION) {
                     height = Math.round((height * MAX_IMAGE_DIMENSION) / width);
@@ -176,8 +170,10 @@ export const compressImage = (file: File): Promise<File> => {
                 }
             }
 
+            const canvas = document.createElement('canvas');
             canvas.width = width;
             canvas.height = height;
+            const ctx = canvas.getContext('2d');
 
             if (!ctx) {
                 reject(new Error('Failed to get canvas context'));
@@ -188,22 +184,20 @@ export const compressImage = (file: File): Promise<File> => {
 
             canvas.toBlob(
                 (blob) => {
-                    // Release canvas backing store
                     canvas.width = 0;
                     canvas.height = 0;
 
                     if (blob) {
-                        const compressedFile = new File([blob], file.name, {
+                        resolve(new File([blob], file.name, {
                             type: file.type,
                             lastModified: file.lastModified,
-                        });
-                        resolve(compressedFile);
+                        }));
                     } else {
                         reject(new Error('Failed to compress image'));
                     }
                 },
                 file.type,
-                0.85 // Quality for JPEG
+                0.85
             );
         };
 
