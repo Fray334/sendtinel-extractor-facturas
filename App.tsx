@@ -39,10 +39,17 @@ interface ProcessingStats {
 
 const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
+interface RetryableError extends Error {
+  retryable?: boolean;
+}
+
+const getErrorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 const isTransientError = (error: unknown): boolean => {
-  const msg = error instanceof Error ? error.message : String(error);
+  if ((error as RetryableError)?.retryable === true) return true;
+  const msg = getErrorMessage(error);
   return (
-    (error as any)?.retryable === true ||
     msg.includes('503') || msg.includes('429') ||
     msg.includes('UNAVAILABLE') || msg.includes('high demand') ||
     msg.includes('overloaded') || msg.includes('rate limit') ||
@@ -51,7 +58,7 @@ const isTransientError = (error: unknown): boolean => {
 };
 
 const isQuotaError = (error: unknown): boolean => {
-  const msg = error instanceof Error ? error.message : String(error);
+  const msg = getErrorMessage(error);
   return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota');
 };
 
