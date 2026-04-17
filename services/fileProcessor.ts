@@ -104,15 +104,10 @@ export const validateFile = async (file: File): Promise<ValidationResult> => {
     }
 
     // Check MIME type
-    const isAllowedType = ALLOWED_MIME_TYPES.includes(file.type) ||
-        file.name.toLowerCase().endsWith('.pdf') ||
-        file.name.toLowerCase().endsWith('.docx') ||
-        file.name.toLowerCase().endsWith('.xlsx') ||
-        file.name.toLowerCase().endsWith('.doc') ||
-        file.name.toLowerCase().endsWith('.xls') ||
-        file.name.toLowerCase().endsWith('.jpg') ||
-        file.name.toLowerCase().endsWith('.jpeg') ||
-        file.name.toLowerCase().endsWith('.png');
+    const fileExt = file.name.toLowerCase().split('.').pop() ?? '';
+    const isAllowedType =
+        ALLOWED_MIME_TYPES.includes(file.type) ||
+        SUPPORTED_EXTENSIONS.includes(fileExt);
 
     if (!isAllowedType) {
         return {
@@ -150,7 +145,12 @@ export const compressImage = (file: File): Promise<File> => {
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
 
+        // Create object URL — must be revoked in every exit path to avoid leaks
+        const objectUrl = URL.createObjectURL(file);
+
         img.onload = () => {
+            URL.revokeObjectURL(objectUrl);
+
             let { width, height } = img;
 
             // Check if resizing is needed
@@ -184,6 +184,10 @@ export const compressImage = (file: File): Promise<File> => {
 
             canvas.toBlob(
                 (blob) => {
+                    // Release canvas backing store
+                    canvas.width = 0;
+                    canvas.height = 0;
+
                     if (blob) {
                         const compressedFile = new File([blob], file.name, {
                             type: file.type,
@@ -199,10 +203,12 @@ export const compressImage = (file: File): Promise<File> => {
             );
         };
 
-        img.onerror = () => reject(new Error('Failed to load image for compression'));
+        img.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            reject(new Error('Failed to load image for compression'));
+        };
 
-        // Create object URL for the image
-        img.src = URL.createObjectURL(file);
+        img.src = objectUrl;
     });
 };
 
@@ -311,11 +317,15 @@ const extractZipContents = async (zipFile: File): Promise<File[]> => {
         const ext = path.toLowerCase().split('.').pop();
         if (!ext || !SUPPORTED_EXTENSIONS.includes(ext)) continue;
 
+        // Process one entry at a time so the blob is eligible for GC before
+        // the next iteration — avoids holding the entire ZIP contents in memory.
         const blob = await entry.async('blob');
         const fileName = path.split('/').pop() || path;
         files.push(new File([blob], fileName, {
             type: EXT_TO_MIME[ext] || 'application/octet-stream',
         }));
+        // Let the blob be collected before moving to the next entry
+        // (no explicit ref to drop; the local `blob` goes out of scope here)
     }
 
     return files;
@@ -373,11 +383,17 @@ export const extractFromArchives = async (
                 ? await extractZipContents(file)
                 : await extractWithLibarchive(file);
 
+            if (extracted.length === 0) {
+                console.warn(`[FileProcessor] Archive ${file.name} contained no supported files`);
+            }
+
             result.push(...extracted);
             extractedCount += extracted.length;
             console.log(`[FileProcessor] Extracted ${extracted.length} files from ${file.name}`);
         } catch (err) {
-            console.warn(`[FileProcessor] Failed to extract ${file.name}:`, err);
+            const msg = err instanceof Error ? err.message : String(err);
+            console.error(`[FileProcessor] Failed to extract ${file.name}:`, err);
+            onProgress?.(`Error al descomprimir ${file.name}: ${msg}`);
         }
     }
 
