@@ -65,6 +65,10 @@ export interface ProcessedFile {
     processedSize: number;
 }
 
+export type ProcessFileResult =
+    | { ok: true; file: ProcessedFile }
+    | { ok: false; validation: ValidationResult };
+
 /**
  * Calculate MD5 hash of a file for duplicate detection
  */
@@ -215,18 +219,16 @@ export const compressImage = (file: File): Promise<File> => {
 /**
  * Process a file: validate and compress if needed
  */
-export const processFile = async (file: File): Promise<ProcessedFile | ValidationResult> => {
-    // First validate
+export const processFile = async (file: File): Promise<ProcessFileResult> => {
     const validation = await validateFile(file);
     if (!validation.valid) {
-        return validation;
+        return { ok: false, validation };
     }
 
     const originalSize = file.size;
     let processedFile = file;
     let wasCompressed = false;
 
-    // Compress images
     if (file.type.startsWith('image/')) {
         try {
             processedFile = await compressImage(file);
@@ -237,12 +239,15 @@ export const processFile = async (file: File): Promise<ProcessedFile | Validatio
     }
 
     return {
-        originalFile: file,
-        processedFile,
-        hash: validation.hash!,
-        wasCompressed,
-        originalSize,
-        processedSize: processedFile.size,
+        ok: true,
+        file: {
+            originalFile: file,
+            processedFile,
+            hash: validation.hash!,
+            wasCompressed,
+            originalSize,
+            processedSize: processedFile.size,
+        },
     };
 };
 
@@ -420,13 +425,12 @@ export const processFiles = async (
     for (let i = 0; i < files.length; i++) {
         const result = await processFile(files[i]);
 
-        if ('valid' in result && !result.valid) {
-            invalid.push(result);
+        if (result.ok === false) {
+            invalid.push(result.validation);
         } else {
-            const processedFile = result as ProcessedFile;
-            processed.push(processedFile);
-            totalOriginalSize += processedFile.originalSize;
-            totalProcessedSize += processedFile.processedSize;
+            processed.push(result.file);
+            totalOriginalSize += result.file.originalSize;
+            totalProcessedSize += result.file.processedSize;
         }
 
         onProgress?.(i + 1, files.length);
