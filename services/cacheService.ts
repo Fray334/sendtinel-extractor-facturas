@@ -17,25 +17,33 @@ interface CacheIndex {
     entries: { hash: string; timestamp: number }[];
 }
 
+// In-memory mirror of the localStorage index so we avoid a JSON parse +
+// localStorage read on every getCacheStats() / setCachedResult() call.
+let _indexCache: CacheIndex | null = null;
+
 /**
- * Get the cache index
+ * Get the cache index — uses the in-memory mirror when available.
  */
 const getCacheIndex = (): CacheIndex => {
+    if (_indexCache) return _indexCache;
     try {
         const indexStr = localStorage.getItem(CACHE_INDEX_KEY);
         if (indexStr) {
-            return JSON.parse(indexStr);
+            _indexCache = JSON.parse(indexStr);
+            return _indexCache!;
         }
     } catch (error) {
         console.warn('Failed to read cache index:', error);
     }
-    return { entries: [] };
+    _indexCache = { entries: [] };
+    return _indexCache;
 };
 
 /**
- * Save the cache index
+ * Save the cache index and keep the in-memory mirror in sync.
  */
 const saveCacheIndex = (index: CacheIndex): void => {
+    _indexCache = index;
     try {
         localStorage.setItem(CACHE_INDEX_KEY, JSON.stringify(index));
     } catch (error) {
@@ -43,14 +51,16 @@ const saveCacheIndex = (index: CacheIndex): void => {
     }
 };
 
-/**
- * Clean up old cache entries
- */
+const removeCacheIndexEntry = (hash: string): void => {
+    const index = getCacheIndex();
+    index.entries = index.entries.filter(e => e.hash !== hash);
+    saveCacheIndex(index);
+};
+
 export const cleanupCache = (): void => {
     const now = Date.now();
     const index = getCacheIndex();
 
-    // Remove expired entries
     const validEntries = index.entries.filter(entry => {
         const isExpired = now - entry.timestamp > MAX_CACHE_AGE_MS;
         if (isExpired) {
@@ -59,7 +69,6 @@ export const cleanupCache = (): void => {
         return !isExpired;
     });
 
-    // If still over limit, remove oldest entries
     if (validEntries.length > MAX_CACHE_ENTRIES) {
         validEntries.sort((a, b) => b.timestamp - a.timestamp);
         const toRemove = validEntries.splice(MAX_CACHE_ENTRIES);
@@ -85,6 +94,7 @@ export const getCachedResult = (hash: string): InvoiceData[] | null => {
 
             if (Date.now() - entry.timestamp > MAX_CACHE_AGE_MS) {
                 localStorage.removeItem(cacheKey);
+                removeCacheIndexEntry(hash);
                 return null;
             }
 
@@ -108,18 +118,6 @@ export const getCachedResult = (hash: string): InvoiceData[] | null => {
     return null;
 };
 
-/**
- * Remove a single entry from the cache index (internal helper)
- */
-const removeCacheIndexEntry = (hash: string): void => {
-    const index = getCacheIndex();
-    index.entries = index.entries.filter(e => e.hash !== hash);
-    saveCacheIndex(index);
-};
-
-/**
- * Remove a cached result by hash
- */
 export const removeCachedResult = (hash: string): void => {
     localStorage.removeItem(CACHE_KEY_PREFIX + hash);
     removeCacheIndexEntry(hash);
@@ -150,7 +148,6 @@ export const setCachedResult = (
 
         localStorage.setItem(cacheKey, JSON.stringify(entry));
 
-        // Update index
         const index = getCacheIndex();
         const existingIndex = index.entries.findIndex(e => e.hash === hash);
 
@@ -162,27 +159,19 @@ export const setCachedResult = (
 
         saveCacheIndex(index);
 
-        // Trigger cleanup if needed
         if (index.entries.length > MAX_CACHE_ENTRIES * 1.1) {
             cleanupCache();
         }
     } catch (error) {
-        // localStorage might be full
         console.warn('Failed to cache result:', error);
-        cleanupCache(); // Try to free up space
+        cleanupCache();
     }
 };
 
-/**
- * Check if a hash exists in cache
- */
 export const isInCache = (hash: string): boolean => {
     return getCachedResult(hash) !== null;
 };
 
-/**
- * Clear all cached results
- */
 export const clearCache = (): void => {
     const index = getCacheIndex();
 
@@ -191,11 +180,9 @@ export const clearCache = (): void => {
     });
 
     localStorage.removeItem(CACHE_INDEX_KEY);
+    _indexCache = null; // Invalidate in-memory mirror
 };
 
-/**
- * Get cache statistics
- */
 export const getCacheStats = (): {
     totalEntries: number;
     cacheSize: string;
