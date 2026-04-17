@@ -1,26 +1,28 @@
 
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { Header } from './components/Header';
 import { useAuth } from './src/services/AuthContext';
 import { FileUpload } from './components/FileUpload';
 import { InvoiceTable } from './components/InvoiceTable';
 import { ProgressBar } from './components/ProgressBar';
-import { extractInvoiceData } from './services/geminiService';
+import { extractInvoiceData } from './services/claudeService';
 import { processFiles, filterDuplicates, extractFromArchives, type ProcessedFile, type ValidationResult } from './services/fileProcessor';
 import { getCachedResult, setCachedResult, getCacheStats, cleanupCache } from './services/cacheService';
 import type { InvoiceData, FlatInvoiceData } from './types';
 import { StatusCard } from './components/StatusCard';
 
-// Queue configuration
-const MAX_CONCURRENT = 2;
-const BASE_DELAY_MS = 500;
-const MAX_DELAY_MS = 10000;
-const CIRCUIT_BREAKER_THRESHOLD = 3;
-const CIRCUIT_BREAKER_COOLDOWN_MS = 30000;
-const BACKOFF_BASE_MS = 2000;
-const BACKOFF_MAX_MS = 16000;
-const MAX_RETRIES = 5;
-const MAX_FINAL_RETRY_ROUNDS = 3;
+// Queue configuration — tuned for 500 invoices/day without hitting rate limits.
+// The RateLimiter in claudeService.ts handles RPM pacing; these values control
+// the queue's own concurrency, backoff, and resilience.
+const MAX_CONCURRENT = 3;
+const BASE_DELAY_MS = 300;
+const MAX_DELAY_MS = 30_000;
+const CIRCUIT_BREAKER_THRESHOLD = 4;
+const CIRCUIT_BREAKER_COOLDOWN_MS = 90_000;
+const BACKOFF_BASE_MS = 5_000;
+const BACKOFF_MAX_MS = 60_000;
+const MAX_RETRIES = 8;
+const MAX_FINAL_RETRY_ROUNDS = 5;
 
 interface ProcessingStats {
   total: number;
@@ -34,6 +36,122 @@ interface ProcessingStats {
   retryRounds: number;
   retriedSuccessfully: number;
 }
+
+const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+const isTransientError = (error: unknown): boolean => {
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    (error as any)?.retryable === true ||
+    msg.includes('503') || msg.includes('429') ||
+    msg.includes('UNAVAILABLE') || msg.includes('high demand') ||
+    msg.includes('overloaded') || msg.includes('rate limit') ||
+    msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')
+  );
+};
+
+const isQuotaError = (error: unknown): boolean => {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota');
+};
+
+const extractDeliveryNoteFromFilename = (filename: string): string => {
+  const nameWithoutExt = filename.substring(0, filename.lastIndexOf('.')) || filename;
+  if (nameWithoutExt.includes('-')) {
+    const parts = nameWithoutExt.split('-');
+    return parts[0].trim();
+  }
+  const match = nameWithoutExt.match(/[a-zA-Z0-9]+/);
+  return match ? match[0] : nameWithoutExt.trim();
+};
+
+const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
+  const flatData: FlatInvoiceData[] = [];
+  data.forEach(invoice => {
+    const deliveryNoteFromFilename = extractDeliveryNoteFromFilename(invoice.fileName);
+
+    if (invoice.status === 'success' && invoice.data) {
+      if (invoice.data.lineItems && invoice.data.lineItems.length > 0) {
+        invoice.data.lineItems.forEach(item => {
+          flatData.push({
+            fileName: invoice.fileName,
+            deliveryNoteNumber: deliveryNoteFromFilename,
+            documentType: invoice.data?.documentType || 'N/A',
+            invoiceNumber: invoice.data?.invoiceNumber || 'N/A',
+            date: invoice.data?.date || 'N/A',
+            businessName: invoice.data?.businessName || 'N/A',
+            customerName: invoice.data?.customerName || 'N/A',
+            client: invoice.data?.client || 'N/A',
+            country: invoice.data?.country || 'N/A',
+            currency: invoice.data?.currency || 'N/A',
+            item: item.item,
+            brand: item.brand || 'N/A',
+            model: item.model || 'N/A',
+            pairs: item.pairs || 'U',
+            quantity: item.quantity,
+            unitPrice: item.unitPrice || 0,
+            unitPriceUSD: item.unitPriceUSD || item.unitPrice || 0,
+            adjustmentAmount: invoice.data?.adjustmentAmount || 0,
+            adjustmentAmountUSD: invoice.data?.adjustmentAmountUSD || invoice.data?.adjustmentAmount || 0,
+            total: invoice.data?.total || 0,
+            totalUSD: invoice.data?.totalUSD || invoice.data?.total || 0,
+            fromCache: invoice.fromCache,
+          });
+        });
+      } else {
+        flatData.push({
+          fileName: invoice.fileName,
+          deliveryNoteNumber: deliveryNoteFromFilename,
+          documentType: invoice.data?.documentType || 'N/A',
+          invoiceNumber: invoice.data?.invoiceNumber || 'N/A',
+          date: invoice.data?.date || 'N/A',
+          businessName: invoice.data?.businessName || 'N/A',
+          customerName: invoice.data?.customerName || 'N/A',
+          client: invoice.data?.client || 'N/A',
+          country: invoice.data?.country || 'N/A',
+          currency: invoice.data?.currency || 'N/A',
+          item: 'N/A',
+          brand: 'N/A',
+          model: 'N/A',
+          pairs: 'N/A',
+          quantity: 0,
+          unitPrice: 0,
+          unitPriceUSD: 0,
+          adjustmentAmount: invoice.data?.adjustmentAmount || 0,
+          adjustmentAmountUSD: invoice.data?.adjustmentAmountUSD || invoice.data?.adjustmentAmount || 0,
+          total: invoice.data?.total || 0,
+          totalUSD: invoice.data?.totalUSD || invoice.data?.total || 0,
+          fromCache: invoice.fromCache,
+        });
+      }
+    } else {
+      flatData.push({
+        fileName: invoice.fileName,
+        deliveryNoteNumber: deliveryNoteFromFilename,
+        documentType: 'Error',
+        invoiceNumber: 'Error',
+        date: 'Error',
+        businessName: 'Error',
+        customerName: 'Error',
+        client: 'Error',
+        country: 'Error',
+        currency: 'Error',
+        item: `Processing failed: ${invoice.error}`,
+        brand: 'Error',
+        model: 'Error',
+        pairs: 'Error',
+        quantity: 0,
+        unitPrice: 0,
+        unitPriceUSD: 0,
+        adjustmentAmount: 0,
+        adjustmentAmountUSD: 0,
+        total: 0,
+        totalUSD: 0,
+      });
+    }
+  });
+  return flatData;
+};
 
 const App: React.FC = () => {
   const { user, signOut } = useAuth();
@@ -102,25 +220,12 @@ const App: React.FC = () => {
     cancellationRef.current = false;
   }, []);
 
-  const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-  const isTransientError = (error: unknown): boolean => {
-    const msg = error instanceof Error ? error.message : String(error);
-    return (
-      (error as any)?.retryable === true ||
-      msg.includes('503') || msg.includes('429') ||
-      msg.includes('UNAVAILABLE') || msg.includes('high demand') ||
-      msg.includes('overloaded') || msg.includes('rate limit') ||
-      msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')
-    );
-  };
-
   const processWithRetry = async (
     file: File,
     retryCount = 0
   ): Promise<InvoiceData[]> => {
     try {
-      const results = await extractInvoiceData(file, 0);
+      const results = await extractInvoiceData(file);
 
       const allErrors = results.length > 0 && results.every(r => r.status === 'error');
       if (allErrors && isTransientError(new Error(results[0].error || ''))) {
@@ -130,12 +235,15 @@ const App: React.FC = () => {
       return results;
     } catch (error) {
       if (isTransientError(error) && retryCount < MAX_RETRIES) {
+        const baseMs = isQuotaError(error) ? BACKOFF_BASE_MS * 3 : BACKOFF_BASE_MS;
         const backoffTime = Math.min(
-          BACKOFF_BASE_MS * Math.pow(2, retryCount),
+          baseMs * Math.pow(2, retryCount),
           BACKOFF_MAX_MS
         );
-        console.warn(`[App] Retry ${retryCount + 1}/${MAX_RETRIES} for ${file.name} — waiting ${backoffTime}ms`);
-        await delay(backoffTime);
+        const jitter = Math.round(backoffTime * 0.2 * (Math.random() * 2 - 1));
+        const finalWait = backoffTime + jitter;
+        console.warn(`[App] Retry ${retryCount + 1}/${MAX_RETRIES} for ${file.name} — waiting ${Math.round(finalWait / 1000)}s`);
+        await delay(finalWait);
         return processWithRetry(file, retryCount + 1);
       }
       throw error;
@@ -277,10 +385,12 @@ const App: React.FC = () => {
           failedItems.set(item.originalFile.name, item);
 
           consecutiveErrors++;
-          currentDelay = Math.min(MAX_DELAY_MS, currentDelay * 1.5);
+          const quotaHit = isQuotaError(err);
+          currentDelay = Math.min(MAX_DELAY_MS, currentDelay * (quotaHit ? 3 : 1.5));
 
           if (consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
-            circuitBreakerUntil = Date.now() + CIRCUIT_BREAKER_COOLDOWN_MS;
+            const cooldown = quotaHit ? CIRCUIT_BREAKER_COOLDOWN_MS * 2 : CIRCUIT_BREAKER_COOLDOWN_MS;
+            circuitBreakerUntil = Date.now() + cooldown;
           }
         }
 
@@ -298,25 +408,24 @@ const App: React.FC = () => {
       // --- Run queue helper ---
       const runQueue = async (itemsToProcess: ProcessedFile[]) => {
         const queue = [...itemsToProcess];
-        const activePromises: Promise<void>[] = [];
+        const activePromises = new Set<Promise<void>>();
 
-        while ((queue.length > 0 || activePromises.length > 0) && !cancellationRef.current) {
-          while (queue.length > 0 && activePromises.length < MAX_CONCURRENT && !cancellationRef.current) {
+        while ((queue.length > 0 || activePromises.size > 0) && !cancellationRef.current) {
+          while (queue.length > 0 && activePromises.size < MAX_CONCURRENT && !cancellationRef.current) {
             const item = queue.shift()!;
-            const promise = processFile(item).then(() => {
-              const idx = activePromises.indexOf(promise);
-              if (idx > -1) activePromises.splice(idx, 1);
+            const promise = processFile(item).finally(() => {
+              activePromises.delete(promise);
             });
-            activePromises.push(promise);
+            activePromises.add(promise);
           }
 
-          if (activePromises.length > 0) {
+          if (activePromises.size > 0) {
             await Promise.race([...activePromises, cancelPromise]);
           }
         }
 
-        if (!cancellationRef.current && activePromises.length > 0) {
-          await Promise.all(activePromises);
+        if (!cancellationRef.current && activePromises.size > 0) {
+          await Promise.all([...activePromises]);
         }
       };
 
@@ -358,114 +467,14 @@ const App: React.FC = () => {
     } finally {
       setIsLoading(false);
       setCurrentFile('');
-      if (startTime) {
-        setElapsedTime(Date.now() - startTime);
-      }
+      // Use processingStartTime (local var) instead of the startTime state value,
+      // which may be stale due to the useCallback dependency snapshot.
+      setElapsedTime(Date.now() - processingStartTime);
     }
-  }, [files, startTime]);
+  }, [files]);
 
-  const extractDeliveryNoteFromFilename = (filename: string): string => {
-    const nameWithoutExt = filename.substring(0, filename.lastIndexOf('.')) || filename;
-
-    if (nameWithoutExt.includes('-')) {
-      const parts = nameWithoutExt.split('-');
-      return parts[0].trim();
-    }
-
-    const match = nameWithoutExt.match(/[a-zA-Z0-9]+/);
-    return match ? match[0] : nameWithoutExt.trim();
-  };
-
-  const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
-    const flatData: FlatInvoiceData[] = [];
-    data.forEach(invoice => {
-      const deliveryNoteFromFilename = extractDeliveryNoteFromFilename(invoice.fileName);
-
-      if (invoice.status === 'success' && invoice.data) {
-        if (invoice.data.lineItems && invoice.data.lineItems.length > 0) {
-          invoice.data.lineItems.forEach(item => {
-            flatData.push({
-              fileName: invoice.fileName,
-              deliveryNoteNumber: deliveryNoteFromFilename,
-              documentType: invoice.data?.documentType || 'N/A',
-              invoiceNumber: invoice.data?.invoiceNumber || 'N/A',
-              date: invoice.data?.date || 'N/A',
-              businessName: invoice.data?.businessName || 'N/A',
-              customerName: invoice.data?.customerName || 'N/A',
-              client: invoice.data?.client || 'N/A',
-              country: invoice.data?.country || 'N/A',
-              currency: invoice.data?.currency || 'N/A',
-              item: item.item,
-              brand: item.brand || 'N/A',
-              model: item.model || 'N/A',
-              pairs: item.pairs || 'U',
-              quantity: item.quantity,
-              unitPrice: item.unitPrice || 0,
-              unitPriceUSD: item.unitPriceUSD || item.unitPrice || 0,
-              adjustmentAmount: invoice.data?.adjustmentAmount || 0,
-              adjustmentAmountUSD: invoice.data?.adjustmentAmountUSD || invoice.data?.adjustmentAmount || 0,
-              total: invoice.data?.total || 0,
-              totalUSD: invoice.data?.totalUSD || invoice.data?.total || 0,
-              fromCache: invoice.fromCache,
-            });
-          });
-        } else {
-          flatData.push({
-            fileName: invoice.fileName,
-            deliveryNoteNumber: deliveryNoteFromFilename,
-            documentType: invoice.data?.documentType || 'N/A',
-            invoiceNumber: invoice.data?.invoiceNumber || 'N/A',
-            date: invoice.data?.date || 'N/A',
-            businessName: invoice.data?.businessName || 'N/A',
-            customerName: invoice.data?.customerName || 'N/A',
-            client: invoice.data?.client || 'N/A',
-            country: invoice.data?.country || 'N/A',
-            currency: invoice.data?.currency || 'N/A',
-            item: 'N/A',
-            brand: 'N/A',
-            model: 'N/A',
-            pairs: 'N/A',
-            quantity: 0,
-            unitPrice: 0,
-            unitPriceUSD: 0,
-            adjustmentAmount: invoice.data?.adjustmentAmount || 0,
-            adjustmentAmountUSD: invoice.data?.adjustmentAmountUSD || invoice.data?.adjustmentAmount || 0,
-            total: invoice.data?.total || 0,
-            totalUSD: invoice.data?.totalUSD || invoice.data?.total || 0,
-            fromCache: invoice.fromCache,
-          });
-        }
-      } else {
-        flatData.push({
-          fileName: invoice.fileName,
-          deliveryNoteNumber: deliveryNoteFromFilename,
-          documentType: 'Error',
-          invoiceNumber: 'Error',
-          date: 'Error',
-          businessName: 'Error',
-          customerName: 'Error',
-          client: 'Error',
-          country: 'Error',
-          currency: 'Error',
-          item: `Processing failed: ${invoice.error}`,
-          brand: 'Error',
-          model: 'Error',
-          pairs: 'Error',
-          quantity: 0,
-          unitPrice: 0,
-          unitPriceUSD: 0,
-          adjustmentAmount: 0,
-          adjustmentAmountUSD: 0,
-          total: 0,
-          totalUSD: 0,
-        });
-      }
-    });
-    return flatData;
-  };
-
-  const flatData = flattenInvoiceData(invoiceData);
-  const cacheStats = getCacheStats();
+  const flatData = useMemo(() => flattenInvoiceData(invoiceData), [invoiceData]);
+  const cacheStats = useMemo(() => getCacheStats(), [invoiceData]);
 
   const formatBytes = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
