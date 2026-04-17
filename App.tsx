@@ -160,6 +160,7 @@ const App: React.FC = () => {
   const [isCancelled, setIsCancelled] = useState(false);
   const cancellationRef = useRef(false);
   const cancelResolverRef = useRef<(() => void) | null>(null);
+  const circuitBreakerRef = useRef({ until: 0 });
 
   // Duplicates detail visibility
   const [showDuplicates, setShowDuplicates] = useState(false);
@@ -245,6 +246,7 @@ const App: React.FC = () => {
     }
 
     cancellationRef.current = false;
+    circuitBreakerRef.current.until = 0;
     setIsCancelled(false);
     setShowDuplicates(false);
 
@@ -311,14 +313,13 @@ const App: React.FC = () => {
       // Shared queue state
       let consecutiveErrors = 0;
       let currentDelay = BASE_DELAY_MS;
-      let circuitBreakerUntil = 0;
 
       // Track failed items for final retry
       const failedItems = new Map<string, ProcessedFile>();
 
       const processFile = async (item: ProcessedFile) => {
-        if (Date.now() < circuitBreakerUntil) {
-          const waitTime = circuitBreakerUntil - Date.now();
+        if (Date.now() < circuitBreakerRef.current.until) {
+          const waitTime = circuitBreakerRef.current.until - Date.now();
           setCircuitBreakerActive(true);
           await delay(waitTime);
           setCircuitBreakerActive(false);
@@ -378,7 +379,7 @@ const App: React.FC = () => {
 
           if (consecutiveErrors >= CIRCUIT_BREAKER_THRESHOLD) {
             const cooldown = quotaHit ? CIRCUIT_BREAKER_COOLDOWN_MS * 2 : CIRCUIT_BREAKER_COOLDOWN_MS;
-            circuitBreakerUntil = Date.now() + cooldown;
+            circuitBreakerRef.current.until = Date.now() + cooldown;
           }
         }
 
@@ -436,7 +437,7 @@ const App: React.FC = () => {
         // Reset circuit breaker state for fresh round
         consecutiveErrors = 0;
         currentDelay = BASE_DELAY_MS;
-        circuitBreakerUntil = 0;
+        circuitBreakerRef.current.until = 0;
 
         await delay(5000); // Brief cooldown before retry round
 
