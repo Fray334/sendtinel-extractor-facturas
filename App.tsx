@@ -73,69 +73,35 @@ const extractDeliveryNoteFromFilename = (filename: string): string => {
   return match ? match[0] : nameWithoutExt.trim();
 };
 
-const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
-  const flatData: FlatInvoiceData[] = [];
-  data.forEach(invoice => {
-    const deliveryNoteFromFilename = extractDeliveryNoteFromFilename(invoice.fileName);
+const NA = 'N/A';
 
-    if (invoice.status === 'success' && invoice.data) {
-      if (invoice.data.lineItems && invoice.data.lineItems.length > 0) {
-        invoice.data.lineItems.forEach(item => {
-          flatData.push({
-            fileName: invoice.fileName,
-            deliveryNoteNumber: deliveryNoteFromFilename,
-            documentType: invoice.data?.documentType || 'N/A',
-            invoiceNumber: invoice.data?.invoiceNumber || 'N/A',
-            date: invoice.data?.date || 'N/A',
-            businessName: invoice.data?.businessName || 'N/A',
-            customerName: invoice.data?.customerName || 'N/A',
-            client: invoice.data?.client || 'N/A',
-            country: invoice.data?.country || 'N/A',
-            currency: invoice.data?.currency || 'N/A',
-            item: item.item,
-            brand: item.brand || 'N/A',
-            model: item.model || 'N/A',
-            pairs: item.pairs || 'U',
-            quantity: item.quantity,
-            unitPrice: item.unitPrice || 0,
-            unitPriceUSD: item.unitPriceUSD || item.unitPrice || 0,
-            adjustmentAmount: invoice.data?.adjustmentAmount || 0,
-            adjustmentAmountUSD: invoice.data?.adjustmentAmountUSD || invoice.data?.adjustmentAmount || 0,
-            total: invoice.data?.total || 0,
-            totalUSD: invoice.data?.totalUSD || invoice.data?.total || 0,
-            fromCache: invoice.fromCache,
-          });
-        });
-      } else {
-        flatData.push({
-          fileName: invoice.fileName,
-          deliveryNoteNumber: deliveryNoteFromFilename,
-          documentType: invoice.data?.documentType || 'N/A',
-          invoiceNumber: invoice.data?.invoiceNumber || 'N/A',
-          date: invoice.data?.date || 'N/A',
-          businessName: invoice.data?.businessName || 'N/A',
-          customerName: invoice.data?.customerName || 'N/A',
-          client: invoice.data?.client || 'N/A',
-          country: invoice.data?.country || 'N/A',
-          currency: invoice.data?.currency || 'N/A',
-          item: 'N/A',
-          brand: 'N/A',
-          model: 'N/A',
-          pairs: 'N/A',
-          quantity: 0,
-          unitPrice: 0,
-          unitPriceUSD: 0,
-          adjustmentAmount: invoice.data?.adjustmentAmount || 0,
-          adjustmentAmountUSD: invoice.data?.adjustmentAmountUSD || invoice.data?.adjustmentAmount || 0,
-          total: invoice.data?.total || 0,
-          totalUSD: invoice.data?.totalUSD || invoice.data?.total || 0,
-          fromCache: invoice.fromCache,
-        });
-      }
-    } else {
-      flatData.push({
-        fileName: invoice.fileName,
-        deliveryNoteNumber: deliveryNoteFromFilename,
+const extractInvoiceHeader = (invoice: InvoiceData) => {
+  const d = invoice.data;
+  return {
+    fileName: invoice.fileName,
+    deliveryNoteNumber: extractDeliveryNoteFromFilename(invoice.fileName),
+    documentType: d?.documentType || NA,
+    invoiceNumber: d?.invoiceNumber || NA,
+    date: d?.date || NA,
+    businessName: d?.businessName || NA,
+    customerName: d?.customerName || NA,
+    client: d?.client || NA,
+    country: d?.country || NA,
+    currency: d?.currency || NA,
+    adjustmentAmount: d?.adjustmentAmount || 0,
+    adjustmentAmountUSD: d?.adjustmentAmountUSD ?? d?.adjustmentAmount ?? 0,
+    total: d?.total || 0,
+    totalUSD: d?.totalUSD ?? d?.total ?? 0,
+  };
+};
+
+const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] =>
+  data.flatMap(invoice => {
+    const header = extractInvoiceHeader(invoice);
+
+    if (invoice.status !== 'success' || !invoice.data) {
+      return [{
+        ...header,
         documentType: 'Error',
         invoiceNumber: 'Error',
         date: 'Error',
@@ -155,11 +121,25 @@ const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
         adjustmentAmountUSD: 0,
         total: 0,
         totalUSD: 0,
-      });
+      }];
     }
+
+    const items = invoice.data.lineItems?.length
+      ? invoice.data.lineItems
+      : [{ item: NA, brand: NA, model: NA, pairs: 'U' as const, quantity: 0, unitPrice: 0, unitPriceUSD: 0 }];
+
+    return items.map(item => ({
+      ...header,
+      item: item.item,
+      brand: item.brand || NA,
+      model: item.model || NA,
+      pairs: item.pairs || 'U',
+      quantity: item.quantity,
+      unitPrice: item.unitPrice || 0,
+      unitPriceUSD: item.unitPriceUSD ?? item.unitPrice ?? 0,
+      fromCache: invoice.fromCache,
+    }));
   });
-  return flatData;
-};
 
 const App: React.FC = () => {
   const { user, signOut } = useAuth();
