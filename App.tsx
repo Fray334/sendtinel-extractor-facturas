@@ -1,5 +1,6 @@
 
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import pLimit from 'p-limit';
 import { Header } from './components/Header';
 import { useAuth } from './src/services/AuthContext';
 import { FileUpload } from './components/FileUpload';
@@ -12,17 +13,13 @@ import { formatBytes } from './utils/format';
 import type { InvoiceData, FlatInvoiceData } from './types';
 import { StatusCard } from './components/StatusCard';
 
-// Queue configuration — tuned for 500 invoices/day without hitting rate limits.
-// The RateLimiter in claudeService.ts handles RPM pacing; these values control
-// the queue's own concurrency, backoff, and resilience.
-const MAX_CONCURRENT = 3;
+const MAX_CONCURRENT = 10;
 const BASE_DELAY_MS = 300;
 const MAX_DELAY_MS = 30_000;
 const CIRCUIT_BREAKER_THRESHOLD = 4;
 const CIRCUIT_BREAKER_COOLDOWN_MS = 90_000;
-const BACKOFF_BASE_MS = 5_000;
-const BACKOFF_MAX_MS = 60_000;
-const MAX_RETRIES = 8;
+const RETRY_BACKOFF_BASE_MS = 30_000;
+const MAX_RETRIES = 5;
 const MAX_FINAL_RETRY_ROUNDS = 5;
 
 interface ProcessingStats {
@@ -42,6 +39,7 @@ const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(r
 
 interface RetryableError extends Error {
   retryable?: boolean;
+  retryAfter?: number;
 }
 
 const getErrorMessage = (error: unknown): string =>
@@ -159,7 +157,6 @@ const App: React.FC = () => {
   // Cancellation state
   const [isCancelled, setIsCancelled] = useState(false);
   const cancellationRef = useRef(false);
-  const cancelResolverRef = useRef<(() => void) | null>(null);
   const circuitBreakerRef = useRef({ until: 0 });
 
   // Duplicates detail visibility
@@ -189,10 +186,6 @@ const App: React.FC = () => {
   const handleCancel = useCallback(() => {
     cancellationRef.current = true;
     setIsCancelled(true);
-    // Resolve cancel promise to break out of wait loops immediately
-    if (cancelResolverRef.current) {
-      cancelResolverRef.current();
-    }
   }, []);
 
   // Reset handler - clears all state and allows starting fresh
@@ -224,15 +217,13 @@ const App: React.FC = () => {
       return results;
     } catch (error) {
       if (isTransientError(error) && retryCount < MAX_RETRIES) {
-        const baseMs = isQuotaError(error) ? BACKOFF_BASE_MS * 3 : BACKOFF_BASE_MS;
-        const backoffTime = Math.min(
-          baseMs * Math.pow(2, retryCount),
-          BACKOFF_MAX_MS
-        );
-        const jitter = Math.round(backoffTime * 0.2 * (Math.random() * 2 - 1));
-        const finalWait = backoffTime + jitter;
-        console.warn(`[App] Retry ${retryCount + 1}/${MAX_RETRIES} for ${file.name} — waiting ${Math.round(finalWait / 1000)}s`);
-        await delay(finalWait);
+        const retryAfterSec = (error as RetryableError)?.retryAfter;
+        const waitMs = typeof retryAfterSec === 'number' && retryAfterSec > 0
+          ? retryAfterSec * 1000
+          : Math.pow(2, retryCount) * RETRY_BACKOFF_BASE_MS;
+        const source = typeof retryAfterSec === 'number' ? 'retry-after' : 'exp-backoff';
+        console.warn(`[App] Retry ${retryCount + 1}/${MAX_RETRIES} for ${file.name} — waiting ${Math.round(waitMs / 1000)}s (${source})`);
+        await delay(waitMs);
         return processWithRetry(file, retryCount + 1);
       }
       throw error;
@@ -253,7 +244,6 @@ const App: React.FC = () => {
     const processingStartTime = Date.now();
     setStartTime(processingStartTime);
     setElapsedTime(0);
-    cancelResolverRef.current = null;
 
     setIsLoading(true);
     setError(null);
@@ -390,32 +380,16 @@ const App: React.FC = () => {
         }
       };
 
-      const cancelPromise = new Promise<void>((resolve) => {
-        cancelResolverRef.current = resolve;
-      });
-
-      // --- Run queue helper ---
+      // --- Run queue helper (p-limit + allSettled so a single failure doesn't abort the rest) ---
       const runQueue = async (itemsToProcess: ProcessedFile[]) => {
-        const queue = [...itemsToProcess];
-        const activePromises = new Set<Promise<void>>();
-
-        while ((queue.length > 0 || activePromises.size > 0) && !cancellationRef.current) {
-          while (queue.length > 0 && activePromises.size < MAX_CONCURRENT && !cancellationRef.current) {
-            const item = queue.shift()!;
-            const promise = processFile(item).finally(() => {
-              activePromises.delete(promise);
-            });
-            activePromises.add(promise);
-          }
-
-          if (activePromises.size > 0) {
-            await Promise.race([...activePromises, cancelPromise]);
-          }
-        }
-
-        if (!cancellationRef.current && activePromises.size > 0) {
-          await Promise.all([...activePromises]);
-        }
+        const limit = pLimit(MAX_CONCURRENT);
+        const tasks = itemsToProcess.map(item =>
+          limit(async () => {
+            if (cancellationRef.current) return;
+            await processFile(item);
+          })
+        );
+        await Promise.allSettled(tasks);
       };
 
       // Phase 3: Main processing
@@ -450,6 +424,18 @@ const App: React.FC = () => {
       }
 
       setStats({ ...processingStats });
+
+      // Final summary
+      const totalTimeMs = Date.now() - processingStartTime;
+      const minutes = Math.floor(totalTimeMs / 60000);
+      const seconds = Math.floor((totalTimeMs % 60000) / 1000);
+      const failedFiles = failedItems.size + invalid.length;
+      const okFiles = processingStats.total - failedFiles - processingStats.duplicatesSkipped;
+      console.log(
+        `[App] Resumen: ${okFiles} OK / ${failedFiles} fallidas` +
+        ` (caché: ${processingStats.cached}, duplicados: ${processingStats.duplicatesSkipped})` +
+        ` — Tiempo total: ${minutes}m ${seconds}s`
+      );
     } catch (err) {
       console.error(err);
       setError(err instanceof Error ? err.message : "Ocurrió un error desconocido durante el procesamiento.");

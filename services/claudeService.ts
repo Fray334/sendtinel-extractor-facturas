@@ -335,6 +335,19 @@ export const extractInvoiceData = async (file: File): Promise<InvoiceData[]> => 
     if (isRetryable) {
       const retryableError = new Error(errMsg);
       (retryableError as any).retryable = true;
+      const headers = error?.headers;
+      let rawRetryAfter: string | null | undefined = null;
+      if (headers && typeof headers.get === 'function') {
+        rawRetryAfter = headers.get('retry-after');
+      } else if (headers && typeof headers === 'object') {
+        rawRetryAfter = headers['retry-after'] ?? headers['Retry-After'];
+      }
+      if (rawRetryAfter) {
+        const seconds = parseInt(rawRetryAfter, 10);
+        if (!isNaN(seconds) && seconds > 0) {
+          (retryableError as any).retryAfter = seconds;
+        }
+      }
       throw retryableError;
     }
 

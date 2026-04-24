@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(npm test *)",
+      "Skill(claude-api)",
+      "Bash(npx tsc *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(grep -v \"^$\")",
+      "Bash(grep -v \"^  \\\\|^$\")",
+      "Bash(npm run *)"
+    ]
+  }
+}
