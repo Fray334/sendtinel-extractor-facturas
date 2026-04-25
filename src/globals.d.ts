@@ -10,6 +10,7 @@ interface MammothLib {
 interface XLSXUtils {
   sheet_to_csv(sheet: unknown): string;
   json_to_sheet(data: unknown[]): unknown;
+  aoa_to_sheet(data: (string | number | boolean | null | undefined)[][]): unknown;
   book_new(): unknown;
   book_append_sheet(workbook: unknown, sheet: unknown, name: string): void;
 }

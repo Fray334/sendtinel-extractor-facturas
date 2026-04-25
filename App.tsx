@@ -73,6 +73,21 @@ const extractDeliveryNoteFromFilename = (filename: string): string => {
 
 const NA = 'N/A';
 
+const PHONE_SYNONYMS = [
+  'CELULAR',
+  'EQUIPO MOVIL',
+  'EQUIPO DE COMUNICACION',
+  'DISPOSITIVO ELECTRONICO',
+  'UNIDAD MOVIL',
+  'MOVIL',
+] as const;
+
+// Detecta variantes ES/EN: celular(es), teléfono(s), smartphone(s), móvil(es), iphone, mobile, cell phone.
+const PHONE_REGEX = /\b(celular(?:es)?|tel[eé]fono(?:s)?|smartphone(?:s)?|m[oó]vil(?:es)?|iphone|cell ?phone|mobile)\b/i;
+
+const isPhoneItem = (item: string | null | undefined): boolean =>
+  !!item && PHONE_REGEX.test(item);
+
 const extractInvoiceHeader = (invoice: InvoiceData) => {
   const d = invoice.data;
   return {
@@ -93,8 +108,11 @@ const extractInvoiceHeader = (invoice: InvoiceData) => {
   };
 };
 
-const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] =>
-  data.flatMap(invoice => {
+const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
+  let phoneIdx = 0;
+  const nextPhoneName = () => PHONE_SYNONYMS[phoneIdx++ % PHONE_SYNONYMS.length];
+
+  return data.flatMap(invoice => {
     const header = extractInvoiceHeader(invoice);
 
     if (invoice.status !== 'success' || !invoice.data) {
@@ -126,18 +144,24 @@ const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] =>
       ? invoice.data.lineItems
       : [{ item: NA, brand: NA, model: NA, pairs: 'U' as const, quantity: 0, unitPrice: 0, unitPriceUSD: 0 }];
 
-    return items.map(item => ({
-      ...header,
-      item: item.item,
-      brand: item.brand || NA,
-      model: item.model || NA,
-      pairs: item.pairs || 'U',
-      quantity: item.quantity,
-      unitPrice: item.unitPrice || 0,
-      unitPriceUSD: item.unitPriceUSD ?? item.unitPrice ?? 0,
-      fromCache: invoice.fromCache,
-    }));
+    return items.map(li => {
+      const qty = li.quantity || 0;
+      const rowTotal = li.unitPrice || 0;
+      const rowTotalUSD = li.unitPriceUSD ?? li.unitPrice ?? 0;
+      return {
+        ...header,
+        item: isPhoneItem(li.item) ? nextPhoneName() : li.item,
+        brand: li.brand || NA,
+        model: li.model || NA,
+        pairs: li.pairs || 'U',
+        quantity: qty,
+        unitPrice: qty > 0 ? rowTotal / qty : rowTotal,
+        unitPriceUSD: qty > 0 ? rowTotalUSD / qty : rowTotalUSD,
+        fromCache: invoice.fromCache,
+      };
+    });
   });
+};
 
 const App: React.FC = () => {
   const { user, signOut } = useAuth();

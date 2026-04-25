@@ -49,14 +49,20 @@ VITE_FIREBASE_APP_ID=...
 1. Extract archives (ZIP/RAR/7z) → individual files
 2. Validate + compress files (`fileProcessor.ts`)
 3. Filter duplicates by MD5 hash
-4. Concurrent queue (MAX_CONCURRENT=3) calls `claudeService.extractInvoiceData`
-5. Circuit breaker trips after 4 consecutive errors (90s cooldown)
+4. Concurrent queue via `p-limit` (MAX_CONCURRENT=10) calls `claudeService.extractInvoiceData`; uses `Promise.allSettled` so one failure never aborts the batch
+5. Circuit breaker trips after 4 consecutive errors (90s cooldown, 180s on quota errors)
 6. Up to 5 final retry rounds for any remaining errors
-7. Results flattened per line-item into `FlatInvoiceData[]` for the table
+7. Results flattened per line-item into `FlatInvoiceData[]` for the table (see "Output transformations" below)
 
 **Rate limiting**: Two-layer system — `RateLimiter` in `claudeService.ts` tracks RPM within a sliding 60-second window; `App.tsx` adds inter-file delays and a circuit breaker on top.
 
-**Invoice extraction**: `claudeService.ts` uses forced tool use (`tool_choice: { type: 'tool', name: 'extract_invoices' }`). The system prompt is in Spanish and defines rules for quantity counting, multi-page documents, price distribution, and `documentType` classification (Invoice vs. Affidavit).
+**Invoice extraction**: `claudeService.ts` uses forced tool use (`tool_choice: { type: 'tool', name: 'extract_invoices' }`). The system prompt is in Spanish and defines rules for quantity counting, multi-page documents, price distribution, item grouping with sum verification (Σ `unitPrice` + `adjustmentAmount` = `total`), `businessName` extraction (with explicit anti-patterns: third-party seller, customer, bank/PayPal/Stripe, courier, product brand vs. store), and `documentType` classification (Invoice vs. Affidavit).
+
+**Output transformations** (`flattenInvoiceData` in `App.tsx`): pure-code post-processing applied only to the flat rows shown in the table / exported to Excel. Raw `InvoiceData` and the localStorage cache are NOT touched.
+- **Per-unit price**: model returns `unitPrice` as ROW TOTAL (per the system prompt). The flattener divides by `quantity` so the table column actually shows price-per-unit and `unitPrice × quantity = row total`. Same for `unitPriceUSD`. Guards against division by zero.
+- **Phone-item synonym rotation**: items matching `PHONE_REGEX` (celular/teléfono/smartphone/móvil/iphone/mobile/cell phone, ES+EN) are rewritten by cycling through `PHONE_SYNONYMS` (`CELULAR` → `EQUIPO MOVIL` → `EQUIPO DE COMUNICACION` → `DISPOSITIVO ELECTRONICO` → `UNIDAD MOVIL` → `MOVIL`) so identical phone rows don't repeat the same label.
+
+**Excel export** (`components/InvoiceTable.tsx`): a single `EXPORT_COLUMNS` array (header → `FlatInvoiceData` key) drives both the rendered `<th>` row and the `XLSX.utils.aoa_to_sheet` export, locking the Excel column order to the table column order. Don't add a column to one without the other.
 
 **File path aliases**: `@` resolves to the project root (configured in `vite.config.ts`).
 

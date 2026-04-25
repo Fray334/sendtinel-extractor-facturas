@@ -189,6 +189,10 @@ DISTRIBUCIÓN DE PRECIOS:
 - Si no hay precio por fila: unitPrice = (quantity_fila / total_items) × gran_total.
 - unitPrice = VALOR TOTAL de la fila, no por unidad.
 
+AGRUPACIÓN DE ÍTEMS IGUALES (CUIDADO con la suma):
+- Al fusionar filas con mismo item+brand+model: SUMA quantity y SUMA unitPrice (totales de fila); NO promedies, NO uses el precio de una sola fila, NO multipliques por quantity.
+- Verifica antes de devolver: Σ unitPrice de lineItems + adjustmentAmount = total. Si no cuadra (>1% de diferencia), recalcula — probablemente sumaste mal o duplicaste una fila.
+
 MÚLTIPLES FACTURAS:
 - Un documento puede tener varias (invoiceNumber/fecha/vendedor distintos).
 - Devuelve cada una como objeto separado en invoices[].
@@ -196,7 +200,7 @@ MÚLTIPLES FACTURAS:
 
 CAMPOS:
 - documentType: "Affidavit" SOLO si contiene "DECLARACIÓN JURADA" / "bajo juramento". Todo lo demás = "Invoice".
-- businessName: del logo/header digital. NUNCA de firmas manuscritas. Infiere de dominio email si no hay logo.
+- businessName: TIENDA emisora — eBay, Amazon, Ross Dress for Less, Apple Store, Walmart, Burlington, Victoria's Secret, Guess, Disney, Lattafa, Michael Kors, etc. Buscar en orden: logo cabecera → logo pie → texto "Sold by"/"Order from"/"Tu pedido en" → dominio email (amazon.com→Amazon). NO es: seller third-party de marketplace (Amazon "Sold by X" sigue siendo Amazon), cliente, cajero/firma, banco/PayPal/Stripe, transportista, ni la marca del producto (Lattafa vendido en Amazon → businessName=Amazon, brand=Lattafa). null si no hay evidencia.
 - pairs: "2U" para zapatos/guantes/calcetines; "U" para ropa.
 - date: formato EXACTO dd/MM/yyyy.
 - country: ISO alpha-2 (US, PE, CN). Default "US" si currency=USD.
@@ -219,7 +223,7 @@ const extractionTool: Anthropic.Tool = {
           properties: {
             invoiceNumber: { type: 'string', description: 'Número de factura / Order Number / PO Number' },
             date: { type: 'string', description: 'Fecha en formato dd/MM/yyyy' },
-            businessName: { type: ['string', 'null'], description: 'Nombre del negocio/vendedor (del logo o header)' },
+            businessName: { type: ['string', 'null'], description: 'Tienda emisora (logo o dominio). No el seller third-party ni la marca del producto. null si no hay evidencia.' },
             customerName: { type: ['string', 'null'], description: 'Nombre del cliente facturado' },
             client: { type: ['string', 'null'], description: 'Cliente (puede diferir del customerName)' },
             country: { type: ['string', 'null'], description: 'País origen ISO 3166-1 alpha-2' },

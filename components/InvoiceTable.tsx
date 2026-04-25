@@ -6,17 +6,44 @@ interface InvoiceTableProps {
     data: FlatInvoiceData[];
 }
 
+const EXPORT_COLUMNS: { header: string; key: keyof FlatInvoiceData }[] = [
+    { header: 'File Name',        key: 'fileName' },
+    { header: 'Delivery Note',    key: 'deliveryNoteNumber' },
+    { header: 'Doc Type',         key: 'documentType' },
+    { header: 'Invoice #',        key: 'invoiceNumber' },
+    { header: 'Date',             key: 'date' },
+    { header: 'Business Name',    key: 'businessName' },
+    { header: 'Customer Name',    key: 'customerName' },
+    { header: 'Client',           key: 'client' },
+    { header: 'Country',          key: 'country' },
+    { header: 'Currency',         key: 'currency' },
+    { header: 'Item (ES)',        key: 'item' },
+    { header: 'Brand (ES)',       key: 'brand' },
+    { header: 'Model (ES)',       key: 'model' },
+    { header: 'Pairs',            key: 'pairs' },
+    { header: 'Qty',              key: 'quantity' },
+    { header: 'Unit Price',       key: 'unitPrice' },
+    { header: 'Unit Price ($)',   key: 'unitPriceUSD' },
+    { header: 'Adj. Amount',      key: 'adjustmentAmount' },
+    { header: 'Adj. Amount ($)',  key: 'adjustmentAmountUSD' },
+    { header: 'Total',            key: 'total' },
+    { header: 'Total ($)',        key: 'totalUSD' },
+];
 
 const ExportButton: React.FC<{ data: FlatInvoiceData[] }> = ({ data }) => {
     const handleExport = () => {
         if (window.XLSX) {
-            // Generate timestamp for unique filename
             const now = new Date();
             const timestamp = now.toISOString()
                 .replace(/[:.]/g, '-')
                 .slice(0, 19);
 
-            const worksheet = window.XLSX.utils.json_to_sheet(data);
+            const aoa: (string | number)[][] = [
+                EXPORT_COLUMNS.map(c => c.header),
+                ...data.map(row => EXPORT_COLUMNS.map(c => row[c.key] as string | number)),
+            ];
+
+            const worksheet = window.XLSX.utils.aoa_to_sheet(aoa);
             const workbook = window.XLSX.utils.book_new();
             window.XLSX.utils.book_append_sheet(workbook, worksheet, "Invoices");
             window.XLSX.writeFile(workbook, `InvoiceData_${timestamp}.xlsx`);
@@ -40,12 +67,7 @@ const ExportButton: React.FC<{ data: FlatInvoiceData[] }> = ({ data }) => {
 
 
 export const InvoiceTable: React.FC<InvoiceTableProps> = ({ data }) => {
-    const headers = [
-        'File Name', 'Delivery Note', 'Doc Type', 'Invoice #', 'Date',
-        'Business Name', 'Customer Name', 'Client', 'Country', 'Currency',
-        'Item (ES)', 'Brand (ES)', 'Model (ES)', 'Pairs', 'Qty',
-        'Unit Price', 'Unit Price ($)', 'Adj. Amount', 'Adj. Amount ($)', 'Total', 'Total ($)'
-    ];
+    const headers = EXPORT_COLUMNS.map(c => c.header);
 
     return (
         <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-lg p-4 sm:p-6 overflow-hidden">
