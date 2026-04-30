@@ -88,6 +88,12 @@ const PHONE_REGEX = /\b(celular(?:es)?|tel[eé]fono(?:s)?|smartphone(?:s)?|m[oó
 const isPhoneItem = (item: string | null | undefined): boolean =>
   !!item && PHONE_REGEX.test(item);
 
+// Filas que el modelo a veces genera como "producto" pero son ajustes: deben ir a adjustmentAmount, no como lineItem.
+const NON_PRODUCT_REGEX = /\b(diferencia|otros art[ií]culos)\b|\bajuste de\b/i;
+
+const isNonProductItem = (item: string | null | undefined): boolean =>
+  !!item && NON_PRODUCT_REGEX.test(item);
+
 const extractInvoiceHeader = (invoice: InvoiceData) => {
   const d = invoice.data;
   return {
@@ -140,8 +146,21 @@ const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
       }];
     }
 
-    const items = invoice.data.lineItems?.length
-      ? invoice.data.lineItems
+    const allItems = invoice.data.lineItems ?? [];
+    const productItems = allItems.filter(li => !isNonProductItem(li.item));
+    const nonProductItems = allItems.filter(li => isNonProductItem(li.item));
+
+    const extraAdj = nonProductItems.reduce((s, li) => s + (li.unitPrice || 0), 0);
+    const extraAdjUSD = nonProductItems.reduce((s, li) => s + (li.unitPriceUSD ?? li.unitPrice ?? 0), 0);
+
+    const adjustedHeader = {
+      ...header,
+      adjustmentAmount: header.adjustmentAmount + extraAdj,
+      adjustmentAmountUSD: header.adjustmentAmountUSD + extraAdjUSD,
+    };
+
+    const items = productItems.length
+      ? productItems
       : [{ item: NA, brand: NA, model: NA, pairs: 'U' as const, quantity: 0, unitPrice: 0, unitPriceUSD: 0 }];
 
     return items.map(li => {
@@ -149,7 +168,7 @@ const flattenInvoiceData = (data: InvoiceData[]): FlatInvoiceData[] => {
       const rowTotal = li.unitPrice || 0;
       const rowTotalUSD = li.unitPriceUSD ?? li.unitPrice ?? 0;
       return {
-        ...header,
+        ...adjustedHeader,
         item: isPhoneItem(li.item) ? nextPhoneName() : li.item,
         brand: li.brand || NA,
         model: li.model || NA,

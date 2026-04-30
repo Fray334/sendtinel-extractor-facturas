@@ -66,7 +66,7 @@ class RateLimiter {
   }
 }
 
-const rateLimiter = new RateLimiter(50);
+const rateLimiter = new RateLimiter(40);
 
 const fileToBase64 = (file: File | Blob): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -172,10 +172,11 @@ const SYSTEM_PROMPT = `Eres un extractor experto de facturas. Extrae TODAS las f
 
 REGLAS CRÍTICAS:
 
-CANTIDAD (quantity):
-- Prioriza texto explícito: "8 artículos", "Qty: 5", "6 piezas" → usa ese número.
-- Sin texto: cuenta imágenes + suma badge "+X" ("+3" = 3 adicionales).
-- Ejemplo: 3 imágenes + "+3" = quantity 6.
+CANTIDAD (quantity) — REVISA SIEMPRE LAS MINIATURAS:
+- Texto explícito ("Qty: 5", "3 piezas") → ese número.
+- Número en círculo/paréntesis junto a la miniatura ("3", "(3)", "x3") = quantity de la fila (NO 1). Ej: Amazon muestra "3" en círculo bajo la imagen → quantity=3, unitPrice=precio_unit×3.
+- Badge "+X" = aditivo: 3 imágenes + "+3" = 6.
+- Si quantity=1 y la suma de unitPrice no llega al subtotal → casi seguro hay un badge numérico que no leíste.
 
 RECONOCIMIENTO VISUAL (item):
 - Personas vestidas = prenda que llevan.
@@ -189,9 +190,10 @@ DISTRIBUCIÓN DE PRECIOS:
 - Si no hay precio por fila: unitPrice = (quantity_fila / total_items) × gran_total.
 - unitPrice = VALOR TOTAL de la fila, no por unidad.
 
-AGRUPACIÓN DE ÍTEMS IGUALES (CUIDADO con la suma):
-- Al fusionar filas con mismo item+brand+model: SUMA quantity y SUMA unitPrice (totales de fila); NO promedies, NO uses el precio de una sola fila, NO multipliques por quantity.
-- Verifica antes de devolver: Σ unitPrice de lineItems + adjustmentAmount = total. Si no cuadra (>1% de diferencia), recalcula — probablemente sumaste mal o duplicaste una fila.
+NO AGRUPAR NI INVENTAR FILAS:
+- Una lineItem por cada FILA de productos, sin fusionar filas con mismo item/brand/model.
+- PROHIBIDO crear lineItems tipo "diferencia", "ajuste de monto", "otros artículos" para cuadrar totales. Si Σ unitPrice + adjustmentAmount ≠ total, NO inventes filas: recalcula QUANTITY de los productos reales (revisa badges numéricos en miniaturas).
+- Verifica al final: Σ unitPrice + adjustmentAmount = total (margen 1%).
 
 MÚLTIPLES FACTURAS:
 - Un documento puede tener varias (invoiceNumber/fecha/vendedor distintos).
@@ -204,7 +206,7 @@ CAMPOS:
 - pairs: "2U" para zapatos/guantes/calcetines; "U" para ropa.
 - date: formato EXACTO dd/MM/yyyy.
 - country: ISO alpha-2 (US, PE, CN). Default "US" si currency=USD.
-- adjustmentAmount: SOLO impuestos (IGV/VAT) + envío + descuentos. NO el subtotal. 0 si no aplica.
+- adjustmentAmount: SUMA de impuestos (IGV/VAT/Tax) + envío (signo +) + descuentos/envío gratuito (signo −) en moneda original. Estas líneas NUNCA van como lineItem. NO el subtotal. 0 si no aplica.
 - invoiceNumber: prioriza "Order Number"/"PO Number"/"Order #" si existen.
 
 Si un campo no se encuentra, infiere del contexto antes de devolver null.`;
@@ -235,7 +237,7 @@ const extractionTool: Anthropic.Tool = {
             documentType: { type: 'string', enum: ['Invoice', 'Affidavit'], description: 'Tipo de documento' },
             lineItems: {
               type: 'array',
-              description: 'Líneas de ítems (una por grupo)',
+              description: 'Solo PRODUCTOS. Una por fila, sin agrupar. NUNCA envío, impuestos, ni descuentos (esos van en adjustmentAmount).',
               items: {
                 type: 'object',
                 properties: {
@@ -243,7 +245,7 @@ const extractionTool: Anthropic.Tool = {
                   brand: { type: ['string', 'null'] },
                   model: { type: ['string', 'null'], description: 'Detalles/diseño del producto' },
                   pairs: { type: 'string', enum: ['U', '2U'], description: '2U para zapatos/guantes, U para ropa' },
-                  quantity: { type: 'integer', description: 'Cantidad en este grupo' },
+                  quantity: { type: 'integer', description: 'Cantidad de la fila' },
                   unitPrice: { type: 'number', description: 'Valor total de la fila (moneda original)' },
                   unitPriceUSD: { type: 'number', description: 'unitPrice en USD' },
                 },
